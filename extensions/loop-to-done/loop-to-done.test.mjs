@@ -1040,16 +1040,13 @@ test('B8 completion binds each compound object to observed delivery and acceptan
 
 test('B8 later reports preserve actual failures and exact sibling scope', async t => {
   const goal = 'Deliver the Atlas export, using two representative samples to verify the output';
-  const sibling = 'plus the Atlas export audit log.';
   const delivery = 'Delivered the Atlas export.';
   const passed = 'The Atlas export passed two representative samples.';
-  const auditDelivery = 'Delivered the Atlas export audit log.';
-  const auditPassed = 'The Atlas export audit log matches the acceptance fixture.';
   const failed = 'The Atlas export samples were not representative.';
   const quotedFence = '> ~~~text\n> Sample output.\n> ~~~';
   const quotedListFence = '> - ~~~text\n>   Sample output.\n>   ~~~';
   const repeatFailure = 'The Atlas export failed the repeat check.';
-  for (const [name, report, valid, compound] of [
+  for (const [name, report, valid, compound, siblingObject = 'Atlas export audit log'] of [
     ['B8 context: an inline actual failure after expected text vetoes the pass',
       'Expected result:\nThe Atlas export matches the fixture.\nActual result: The Atlas export failed the repeat check.', false, false],
     ['B8 context: an independent actual failure after a fenced example vetoes the pass',
@@ -1100,6 +1097,18 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
       '## Example report format\nSample output.\n\n### Atlas export repeat check: failed.', true, false],
     ['B8 unknown peer: a nested heading does not end Expected',
       `## Expected result\n${passed}\n\n### Atlas export repeat check: failed.`, true, false],
+    ['B8 peer subject: a later part of the heading carries the export failure',
+      `## Expected result\n${passed}\n\n## Atlas export: first check passed; repeat check failed.`, false, false],
+    ['B8 peer subject: the exact audit log title scopes a bare failure',
+      `## Expected result\n${passed}\n\n## Atlas export audit log: failed.`, true, true],
+    ['B8 peer subject: matching exact title and payload scope the failure to the audit log',
+      '## Example report format\nSample output.\n\n## Atlas export audit log: The Atlas export audit log failed the repeat check.', true, true],
+    ['B8 peer subject: an exact whole assertion conflicts with the exact payload subject',
+      `## Expected result\n${passed}\n\n## QA: Atlas export failed.`, false, true, 'QA: Atlas export'],
+    ['B8 peer subject: multiple colon splits cannot establish exclusive scope when they disagree',
+      `## Expected result\n${passed}\n\n## QA: Atlas export: failed.`, false, true, 'QA: Atlas export'],
+    ['B8 peer subject: a known audit log title does not hide an unparsed finding about the export',
+      `## Expected result\n${passed}\n\n## Atlas export audit log: failed because the Atlas export was not verified.`, false, true],
     ['B8 unknown peer: an ordinary failure report still vetoes the pass', repeatFailure, false, false],
     ['B8 unknown peer: an ordinary exact sibling failure does not veto the export pass',
       'The Atlas export audit log failed the repeat check.', true, true],
@@ -1133,14 +1142,17 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
       'The Atlas export audit log samples were not representative.', true, true],
   ]) await t.test(name, async t => {
     const requirement = goal + (compound ? ',' : '.');
-    const reports = [delivery + ' ' + passed, report, ...(compound ? [auditDelivery + ' ' + auditPassed] : [])];
+    const sibling = `plus the ${siblingObject}.`;
+    const siblingDelivery = `Delivered the ${siblingObject}.`;
+    const siblingPassed = `The ${siblingObject} matches the acceptance fixture.`;
+    const reports = [delivery + ' ' + passed, report, ...(compound ? [siblingDelivery + ' ' + siblingPassed] : [])];
     const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking.', v => {
       const [u] = rows(v, 'user'), a = rows(v, 'assistant');
       if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
       if (a.length > reports.length) return 'pause';
       const checks = [{ requirement: claim(u, requirement), delivery: claim(a[0], delivery), validation: claim(a[0], passed), anchor: 'Atlas export' }];
-      if (compound) checks.push({ requirement: claim(u, sibling), delivery: claim(a[2], auditDelivery),
-        validation: claim(a[2], auditPassed), anchor: 'Atlas export audit log' });
+      if (compound) checks.push({ requirement: claim(u, sibling), delivery: claim(a[2], siblingDelivery),
+        validation: claim(a[2], siblingPassed), anchor: siblingObject });
       return JSON.stringify({ action: 'completed', goal: u.id, checks });
     });
     await pi.prompt('/loop-to-done');
@@ -1195,6 +1207,10 @@ test('B8 expected and actual result sections keep their own evidence', async t =
       `${delivery}\n## Example report format\nSample output.\n\n## Repeat check: ${passed}`, passed],
     ['B8 unknown peer: a later heading contradicts a pass in the same report',
       [delivery, passed, '## Expected result', expected, '', '  ## Atlas export repeat check:\tfailed. ##'].join('\r\n'), passed],
+    ['B8 peer subject: a later bounded failure in the same report still vetoes the pass',
+      [delivery, passed, '## Expected result', expected, '', '  ## Atlas export:\tfirst check passed; repeat check failed. ##'].join('\r\n'), passed],
+    ['B8 peer subject: an earlier bounded failure does not veto the later actual pass',
+      [delivery, '## Expected result', expected, '  ## Atlas export:\tfirst check passed; repeat check failed. ##', '## Actual result', passed].join('\r\n'), passed, true],
     ['B8 section policy: a known actual heading restores proof after an uncertain finding',
       `${delivery}\n## Expected result:\n${expected}\n## Actual result (first run)\n${failed}\n## Actual result:\n${passed}`, passed, true],
     ['B8 context: a fence nested beneath the Markdown example cannot release a subheading',

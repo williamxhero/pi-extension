@@ -322,7 +322,7 @@ function clauses(text: string): string[] {
 
 type Citation = { id: string; quote: string };
 type ProofSpan = { quote: string; start: number; end: number };
-type ReportSpan = ProofSpan & { peerPayloadStart?: number };
+type ReportSpan = ProofSpan & { peer?: ProofSpan };
 type ProofCitation = Citation & ProofSpan;
 const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
 
@@ -568,12 +568,10 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): R
       : wasExample)) {
       report = "mixed";
       if (mode === "contradiction") {
-        // Unlike a recognized label, an unknown heading can name the subject.
-        const payloadStart = label?.[2] ? bodyOffset + content.length - label[2].length : undefined;
-        for (const span of proofSpans(content, false, bodyOffset)) {
-          spans.push(payloadStart !== undefined && span.start < payloadStart && payloadStart < span.end
-            ? { ...span, peerPayloadStart: payloadStart } : span);
-        }
+        // Keep the heading as context for every bounded finding, including
+        // parts after a semicolon. Only the individual parts supply chronology.
+        const peer = { quote: content, start: bodyOffset, end: bodyOffset + content.length };
+        spans.push(...proofSpans(content, false, bodyOffset).map(span => ({ ...span, peer })));
       }
       continue;
     }
@@ -715,15 +713,43 @@ const simpleSiblingFailure = [
   /^(?:的)?(?:(?:样例|样本|输出|验收|测试|验证|核验|校验|结果)(?:均|都|仍|已)*)?(?:失败|未通过|未验证|未交付|未完成|未实现|不匹配|与预期不一致|不具(?:有|备)?代表性|没有代表性|缺乏代表性)$/,
 ];
 
-function contradictedObject(quote: string, siblings: string[]) {
-  if (questioned(quote)) return;
+function failureSubjects(quote: string, siblings: string[]) {
+  if (questioned(quote)) return [];
   const report = objectText(quote);
-  const subjects = new Set(siblings.filter(name => {
-    if (!report.startsWith(name)) return false;
-    const predicate = report.slice(name.length);
-    return simpleSiblingFailure.some(pattern => pattern.test(predicate));
-  }));
-  if (subjects.size === 1) return subjects.values().next().value;
+  return siblings.filter(name => report.startsWith(name)
+    && simpleSiblingFailure.some(pattern => pattern.test(report.slice(name.length))));
+}
+
+function contradictionScope({ quote, start, end, peer }: ReportSpan, siblings: string[], anchor: string,
+  contrary: (s: string) => boolean) {
+  const subjects = new Set(failureSubjects(quote, siblings));
+  let bounded = true;
+  if (peer) {
+    const throughFinding = peer.quote.slice(0, end - peer.start);
+    const split = throughFinding.search(/[:：]/);
+    if (split !== -1) {
+      const title = throughFinding.slice(0, split);
+      const name = objectText(title);
+      const titleSubject = siblings.includes(name) ? name : undefined;
+      const payload = quote.slice(Math.max(0, peer.start + split + 1 - start)).trimStart();
+      const payloadSubjects = failureSubjects(payload, siblings);
+      const predicate = withoutSeparator(payload).replace(/\s+/g, " ").toLowerCase();
+      // A bare predicate can bind to an exact title only in the part that
+      // contains its colon, not across preceding, potentially unparsed claims.
+      const titledFailure = titleSubject !== undefined && start === peer.start && !questioned(payload)
+        && simpleSiblingFailure.some(pattern => pattern.test(` ${predicate}`) || pattern.test(predicate));
+      // Don't exempt on a preferred split or an exact label alone. A
+      // competing, unparsed reference to the current check also vetoes scope.
+      bounded = !!(subjects.size || payloadSubjects.length || titledFailure)
+        && !/[:：]/.test(throughFinding.slice(split + 1))
+        && (!!titleSubject || (!contrary(title) && !related(anchor, title)))
+        && (!!(payloadSubjects.length || titledFailure) || !related(anchor, payload));
+      for (const subject of payloadSubjects) subjects.add(subject);
+      if (titleSubject) subjects.add(titleSubject);
+    }
+  }
+  // Disagreement rules out exemption, not relevance to any exact subject.
+  return { subjects, exclusive: bounded && subjects.size === 1 };
 }
 
 function adjacentValidation(source: Row, delivery: ProofCitation, validation: ProofCitation, anchor: string, requirement: string) {
@@ -1074,23 +1100,21 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         if (r.role !== "assistant") return false;
         if (r.partial) return true;
         const sameRow = r.id === validation.id;
-        return actualSpans(r.text, "contradiction").some(({ quote, start, peerPayloadStart }) => {
+        return actualSpans(r.text, "contradiction").some(span => {
+          const { quote, start, peer } = span;
           if (!contrary(quote)) return false;
-          let subject = contradictedObject(quote, siblings);
-          if (!subject && peerPayloadStart !== undefined) {
-            const split = peerPayloadStart - start;
-            const title = quote.slice(0, split);
-            // A neutral title doesn't widen an exact sibling finding in its payload.
-            if (!contrary(title) && !related(anchor, title)) subject = contradictedObject(quote.slice(split), siblings);
-          }
-          if (subject && binding.object && subject !== binding.object) return false;
+          const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
+          const namesObject = !!binding.object && subjects.has(binding.object);
+          if (exclusive && binding.object && !namesObject) return false;
           // Contextual acceptance depends on the whole report; conflicting
           // representativeness in that report cannot establish sample quality.
           if (representative && nonrepresentative.test(quote)) return true;
           if (sameRow && contextual) return true;
           if (sameRow && start < validation.end) return false;
-          return (!!subject && subject === binding.object) || related(anchor, quote)
-            || ((contextual || requested.length > 0) && /样例|样本|标题|标签|验收|\bsamples?\b/i.test(quote));
+          const context = peer?.quote ?? quote;
+          return namesObject || related(anchor, context)
+            || (!!peer && related(binding.object, objectText(context)))
+            || ((contextual || requested.length > 0) && /样例|样本|标题|标签|验收|\bsamples?\b/i.test(context));
         });
       });
       if (hasContradiction) return verify;
