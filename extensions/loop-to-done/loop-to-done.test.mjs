@@ -1086,6 +1086,74 @@ test('LTD continues, checks scope, and asks about a route before stopping with e
   assert.equal(pi.requests.length,4); assert.match(pi.requests[1],/继续/); assert.match(pi.requests[2],/核实/);assert.match(pi.requests[3],/更直接/);
 });
 
+test('supervisor action protocol accepts the exact intent alias through the usual evidence checks', async t => {
+  const goal = '验证导出功能';
+  const delivery = '已实现导出功能。';
+  const validation = '导出测试断言通过。';
+  const forged = 'INJECTED_ALIAS_REPLY';
+  let judgments = 0;
+  const pi = await fixture(t, () => delivery + validation, v => {
+    const goal = rows(v, 'user')[0].id;
+    switch (++judgments) {
+      case 1: return JSON.stringify({ intent: 'continue', goal, reply: forged });
+      case 2: return JSON.stringify({ intent: 'verify', goal });
+      case 3: return JSON.stringify({ action: 'continue', intent: 'continue', goal, extra: { action: 'verify' } });
+      case 4: return JSON.stringify({ intent: 'continue', goal: 'unseen-goal' });
+      case 5: return JSON.stringify({ intent: 'completed', goal });
+      default: return accepted(v, '导出', delivery, validation);
+    }
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('自动续跑：已完成');
+  pi.expectLoopStatus('✓ 自动续跑：已完成');
+  assert.equal(pi.requests.length, 6);
+  assert.equal(pi.requests[1], '请继续推进。');
+  assert.match(pi.requests[2], /核实/);
+  assert.equal(pi.requests[3], '请继续推进。');
+  assert.match(pi.requests[4], /核实/);
+  assert.match(pi.requests[5], /逐项汇总交付与验证结果/);
+  assert.ok(!pi.requests.join('\n').includes(forged));
+  const notes = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor');
+  assert.equal(notes.filter(e => /已完成。/.test(e.content)).length, 1);
+  assert.ok(!JSON.stringify(notes).includes(forged));
+});
+
+test('supervisor action protocol names the literal action key and gives valid JSON', async t => {
+  const pi = await fixture(t, () => '已实现导出功能。导出测试断言通过。',
+    v => accepted(v, '导出', '已实现导出功能。', '导出测试断言通过。'));
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('验证导出功能');
+  await pi.notify('自动续跑：已完成');
+  const { messages } = pi.seen.find(r => r.model === 'gpt-6.2-sol');
+  const policy = messages.find(m => m.role === 'system' || m.role === 'developer')?.content;
+  assert.match(policy ?? '', /键名必须是 "action"/);
+  assert.ok(policy.includes('{"action":"continue"}'));
+});
+
+for (const [name, reply] of [
+  ['empty output', ''],
+  ['missing action and intent', '{}'],
+  ['non-string intent', '{"intent":["continue"]}'],
+  ['non-exact intent', '{"intent":"Continue "}'],
+  ['unlisted intent', '{"intent":"authorize"}'],
+  ['conflicting action and intent', '{"action":"continue","intent":"verify"}'],
+  ['malformed action with valid intent', '{"action":null,"intent":"continue"}'],
+  ['malformed intent with valid action', '{"action":"continue","intent":null}'],
+  ['repeated intent', '{"intent":"verify","int\\u0065nt":"continue"}'],
+  ['repeated action', '{"action":"verify","action":"continue","intent":"continue"}'],
+]) test(`supervisor action protocol retries without guidance for ${name}`, async t => {
+  const goal = '核查当前任务。';
+  const pi = await fixture(t, () => '已找到相关输出。', () => reply);
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('未取得有效判断；30 秒后重试，未发送指令。');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  await pi.prompt('/stop-loop-to-done');
+  assert.deepEqual(pi.requests, [goal]);
+  assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.supervisor'));
+});
+
 test('naked completion and unsupported blocker require verification, not closure',async t=>{
   let n=0;
   const reports = ['签名必须由缺席持有人提供。', '现有工具与授权无法补足签名。',
