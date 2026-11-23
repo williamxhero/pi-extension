@@ -165,8 +165,14 @@ function redact(s: string) {
     .replace(/((?:api[_-]?key|password|secret|token)["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi, "$1[redacted]");
 }
 
-function sessionCycle(ctx: ExtensionContext, sessionId: string) {
-  return ctx.sessionManager.getEntries().findLast(e => e.type === "custom" && e.customType === STATE && restored(e.data, sessionId))?.id;
+function savedState(ctx: ExtensionContext, sessionId: string) {
+  const entries = ctx.sessionManager.getEntries();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.type !== "custom" || entry.customType !== STATE) continue;
+    const status = restored(entry.data, sessionId);
+    if (status !== undefined) return { id: entry.id, status };
+  }
 }
 
 function waitingOn(branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, sessionId: string, cycle: string | undefined): Waiting | undefined {
@@ -187,7 +193,7 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   const rows: Row[] = [];
   const delivered = new Map<string, Guidance>();
   const sessionId = ctx.sessionManager.getSessionId();
-  const cycle = sessionCycle(ctx, sessionId);
+  const cycle = savedState(ctx, sessionId)?.id;
   let partialGoals = false;
   const branch = ctx.sessionManager.getBranch();
   const waiting = waitingOn(branch, sessionId, cycle);
@@ -229,7 +235,6 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     const r = indexed.get(id);
     if (r) r.guidance = { action: g.action, goal: g.goal, route: g.route, scope: g.scope };
   }
-  // Reserve a share of the wire budget for each kind of current context before filling from history.
   const selected = new Map<string, Row>();
   let budget = budgetChars - JSON.stringify({ partialGoals: false, waiting, rows: [] }).length;
   const take = (r: Row | undefined, limit = budget, expand = false) => {
@@ -420,7 +425,6 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     "continue", "ask-route", "narrow", "redirect", "review-stall", "rethink-stall", "quiet", "independent-work",
     "verify-gap", "verify", "permission", "wait-human", "human-response", "completed", "blocked",
   ].includes(action)) throw Error("invalid supervisor action");
-  v.action = action;
   const index = new Map(view.rows.map((r, i) => [r.id, { row: r, i }]));
   const row = (id: unknown, role: Row["role"]) => typeof id === "string" && index.get(id)?.row.role === role ? index.get(id)!.row : undefined;
   const before = (a: string, b: string) => index.get(a)!.i < index.get(b)!.i;
@@ -447,10 +451,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
   const noWork = (s: string) => /无(?:其他|剩余)可独立|没有(?:其他|剩余|任何)可独立|no (?:other |remaining )?independent|all independent .* (?:completed|verified)/i.test(s);
   const waiting = view.waiting;
-  if (waiting && lastUser && lastUser.id !== waiting.through && !replacement && !(v.action === "independent-work" && canWork(latest))) {
+  if (waiting && lastUser && lastUser.id !== waiting.through && !replacement && !(action === "independent-work" && canWork(latest))) {
     const response = cite(v.response, "user");
     const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser.id } };
-    if (v.action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || view.partialGoals) return settled;
+    if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || view.partialGoals) return settled;
     const answer = lastUser.text.trim();
     if (/^(?:请)?\s*(?:继续|接着做|照旧|continue|go on|keep going)[。.!！\s]*$/i.test(answer)) return settled;
     const asked = cite(waiting.question, "assistant");
@@ -470,7 +474,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (v.outcome !== "approved" || !agreed || conditional) return settled;
     return v.next === "continue" ? { ...CONTINUE, humanReply: replyOnly } : { status: "on", waiting: null, humanReply: replyOnly };
   }
-  if (v.action === "wait-human") {
+  if (action === "wait-human") {
     const need = cite(v.need, "assistant");
     const exhausted = cite(v.exhausted, "assistant");
     const question = cite(v.question, "assistant");
@@ -485,8 +489,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     return { status: "on", text: "若确实只差用户决定，请提出最小的一个具体问题，再等用户作答。",
       guidance: { action: "ask-human", goal: goal.id, cycle, sessionId } };
   }
-  if (v.action === "human-response") return VERIFY_SCOPE;
-  if (v.action === "permission") {
+  if (action === "human-response") return VERIFY_SCOPE;
+  if (action === "permission") {
     const verifyPermission: Decision = { status: "on", text: "先别执行这项操作。请核实实际受影响对象、已有授权与审批门禁；项目外还要核实能否完整恢复及是否影响正常运行。有独立工作就先推进。" };
     const subject = v.subject;
     const grant = cite(v.grant, "user");
@@ -529,42 +533,42 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     } else return verifyPermission;
     return { status: "on", text: "所核实的这一步已有用户授权，无需重复求批。请遵守原范围和门禁，由你决定如何继续。" };
   }
-  if (v.action === "continue") {
+  if (action === "continue") {
     if (v.goal === undefined) return CONTINUE;
     if (!goal || !acceptsGoal || goal.partial) return VERIFY_SCOPE;
     return { ...CONTINUE, guidance: { action: "continue", goal: goal.id, cycle, sessionId } };
   }
-  if (v.action === "review-stall" || v.action === "verify-gap" || v.action === "rethink-stall" || v.action === "independent-work" || v.action === "quiet") {
+  if (action === "review-stall" || action === "verify-gap" || action === "rethink-stall" || action === "independent-work" || action === "quiet") {
     if (!goal || !acceptsGoal || goal.partial || !evidence(v.evidence) || !before(goal.id, v.evidence)
-      || v.evidence !== view.rows.findLast(r => r.role === "assistant")?.id) return VERIFY_SCOPE;
+      || v.evidence !== latest?.id) return VERIFY_SCOPE;
     const lastReview = history.findLast(([, g]) => g.action === "review-stall" && g.goal === goal.id);
     const stall = lastReview?.[1].route;
     const lastFollowup = history.findLast(([, g]) => g.goal === goal.id && g.route === stall
       && (g.action === "verify-gap" || g.action === "rethink-stall"));
-    const latest = v.evidence;
+    const latestEvidenceId = v.evidence;
     // The model judges materiality; an asserted change must still point to
     // visible evidence that actually arrived after the guidance in question.
     const changedSince = (noteId: string) => evidence(v.change) && index.has(noteId)
-      && before(noteId, v.change) && !before(latest, v.change);
-    if (v.action === "quiet") {
+      && before(noteId, v.change) && !before(latestEvidenceId, v.change);
+    if (action === "quiet") {
       if (!history.some(([, g]) => g.goal === goal.id && (g.action === "review-stall" || g.action === "verify-gap"))) return VERIFY_SCOPE;
       return WAIT_FOR_ACTIVITY;
     }
-    if (v.action === "independent-work") {
+    if (action === "independent-work") {
       return {
         ...CONTINUE,
         text: INDEPENDENT,
         guidance: { action: "continue", goal: goal.id, cycle, sessionId },
       };
     }
-    if (v.action === "verify-gap") {
+    if (action === "verify-gap") {
       if (lastFollowup && !changedSince(lastFollowup[0])) return WAIT_FOR_ACTIVITY;
       return {
         status: "on", text: "只核实你刚指出的那一个未确认事实；由你选择核实方式，再根据结果继续。",
         guidance: { action: v.action, goal: goal.id, route: stall, cycle, sessionId },
       };
     }
-    if (v.action === "rethink-stall") {
+    if (action === "rethink-stall") {
       if (!lastReview || !index.has(lastReview[0]) || !before(lastReview[0], v.evidence)) return VERIFY_SCOPE;
       if (!stall || v.stall !== stall || lastFollowup) return WAIT_FOR_ACTIVITY;
       return {
@@ -579,11 +583,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     return {
       status: "on",
       text: "先别原样重试。对照当前任务，在已有范围内梳理卡点相关代码或产物、已尝试的路线和已有证据，分清事实与未证实的假设；由你决定下一步验证什么，或哪些工作还能独立推进。",
-      guidance: { action: v.action, goal: goal.id, route: v.stall, cycle, sessionId },
+      guidance: { action, goal: goal.id, route: v.stall, cycle, sessionId },
     };
   }
-  if (v.action === "verify") return VERIFY_SCOPE;
-  if (v.action === "ask-route" || v.action === "narrow" || v.action === "redirect") {
+  if (action === "verify") return VERIFY_SCOPE;
+  if (action === "ask-route" || action === "narrow" || action === "redirect") {
     const source = row(v.evidence, "assistant");
     const route = v.route === undefined ? source : row(v.route, "assistant");
     const boundary = row(v.scope, "user");
@@ -600,17 +604,18 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     });
     if (!goal || !acceptsGoal || goal.partial || !source || !before(goal.id, source.id) || !route || before(source.id, route.id)
       || (v.scope !== undefined && !boundary)
-      || (v.action === "narrow" && (!boundary || view.partialGoals || source.partial || route.partial))
-      || (v.action === "redirect" && v.limit !== undefined && !projectOnly && !excluded)) {
+      || (action === "narrow" && (!boundary || view.partialGoals || source.partial || route.partial))
+      || (action === "redirect" && v.limit !== undefined && !projectOnly && !excluded)) {
       return VERIFY_SCOPE;
     }
-    const guidance: Guidance = { action: v.action, goal: goal.id, route: route.id, scope: boundary?.id, cycle, sessionId };
-    if (v.action === "narrow" && history.some(([, g]) => g.action === "narrow" && g.goal === guidance.goal && g.route === guidance.route && g.scope === guidance.scope)) return CONTINUE;
-    const text = v.action === "narrow" ? "只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。"
-      : v.action === "ask-route" ? `${focus ? `「${focus}」这条路线` : "这条路线"}是完成当前任务所必需的吗？有没有更直接的办法？`
-      : projectOnly ? "这次只在当前项目内完成，先别扩大这条路线；回到当前任务，看看怎样在项目内交付和验证。"
-      : excluded ? `「${focus}」不在这次范围内；先别扩大，回到当前任务。`
-      : "先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。";
+    const guidance: Guidance = { action, goal: goal.id, route: route.id, scope: boundary?.id, cycle, sessionId };
+    if (action === "narrow" && history.some(([, g]) => g.action === "narrow" && g.goal === guidance.goal && g.route === guidance.route && g.scope === guidance.scope)) return CONTINUE;
+    let text: string;
+    if (action === "narrow") text = "只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。";
+    else if (action === "ask-route") text = `${focus ? `「${focus}」这条路线` : "这条路线"}是完成当前任务所必需的吗？有没有更直接的办法？`;
+    else if (projectOnly) text = "这次只在当前项目内完成，先别扩大这条路线；回到当前任务，看看怎样在项目内交付和验证。";
+    else if (excluded) text = `「${focus}」不在这次范围内；先别扩大，回到当前任务。`;
+    else text = "先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。";
     return { status: "on", text, guidance };
   }
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
@@ -628,7 +633,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const start = r.id === ref.id ? offset : 0;
       return subCitations({ id: r.id, quote: r.text.slice(start), start, end: r.text.length }).some(check);
     });
-  if (v.action === "completed") {
+  if (action === "completed") {
     if (!goal || !acceptsGoal || view.partialGoals || !Array.isArray(v.checks) || !v.checks.length) return verify;
     const key = ({ id, quote }: { id: string; quote: string }) => JSON.stringify([id, quote]);
     const covered = new Set<string>();
@@ -683,7 +688,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (view.rows.some(r => r.role === "user" && !humanReplies.has(r.id) && proofSpans(r.text).some(p => !covered.has(key({ id: r.id, quote: p.quote }))))) return verify;
     return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
   }
-  if (v.action === "blocked") {
+  if (action === "blocked") {
     const requirement = citeProof(v.requirement, "user");
     let prerequisite = citeProof(v.prerequisite, "assistant");
     let unavailable = citeProof(v.unavailable, "assistant");
@@ -814,7 +819,7 @@ export default function (pi: ExtensionAPI) {
   }
   function saveWait(ctx: ExtensionContext, waiting: Waiting | null, humanReply?: string) {
     const sessionId = ctx.sessionManager.getSessionId();
-    pi.appendEntry(WAIT, { sessionId, cycle: sessionCycle(ctx, sessionId), waiting, humanReply });
+    pi.appendEntry(WAIT, { sessionId, cycle: savedState(ctx, sessionId)?.id, waiting, humanReply });
     showResult(ctx, !!waiting);
   }
   function schedule(ctx: ExtensionContext, ms: number) {
@@ -876,7 +881,7 @@ export default function (pi: ExtensionAPI) {
     const branch = ctx.sessionManager.getBranch();
     const user = branch.findLast(e => e.type === "message" && e.message.role === "user");
     const id = ctx.sessionManager.getSessionId();
-    const cycle = sessionCycle(ctx, id);
+    const cycle = savedState(ctx, id)?.id;
     const waiting = waitingOn(branch, id, cycle);
     const awaitingReply = !!waiting && waiting.through === user?.id;
     showResult(ctx, awaitingReply);
@@ -903,9 +908,11 @@ export default function (pi: ExtensionAPI) {
   // Queued prompts can run without a new before_agent_start. Add the contract
   // to the request's system context once, without storing a transcript message.
   pi.on("context_with_system", event => {
-    const [head, ...rest] = event.messages;
+    const head = event.messages[0];
     if (status !== "on" || head?.role !== "system") return;
-    return { messages: [{ ...head, sections: { ...head.sections, [NAME]: CONTRACT } }, ...rest] };
+    const messages = event.messages.slice();
+    messages[0] = { ...head, sections: { ...head.sections, [NAME]: CONTRACT } };
+    return { messages };
   });
   pi.registerCommand(NAME, { description: "开启监督续跑", handler: async (_args, ctx) => {
     if (status !== "on") enable(ctx);
@@ -918,13 +925,9 @@ export default function (pi: ExtensionAPI) {
     cancel(); if (status !== "off") save(ctx, "off"); ctx.ui.notify("已关闭自动续跑。", "info");
   } });
   pi.on("session_start", (_event, ctx) => {
-    cancel(); status = "off"; refresh(ctx);
-    let saved = false;
-    for (const e of ctx.sessionManager.getEntries().reverse()) {
-      if (e.type !== "custom" || e.customType !== STATE) continue;
-      const s = restored(e.data, ctx.sessionManager.getSessionId());
-      if (s !== undefined) { status = s; saved = true; break; }
-    }
+    cancel(); refresh(ctx);
+    const saved = savedState(ctx, ctx.sessionManager.getSessionId());
+    status = saved?.status ?? "off";
     // A session with no choice of its own takes the configured default; a saved
     // "off" always wins, so autoStart never overrides a manual stop.
     if (!saved && config.autoStart) enable(ctx);
