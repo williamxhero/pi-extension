@@ -1244,6 +1244,49 @@ test('B8 same-reply sampling findings follow observed result order', async t => 
   });
 });
 
+const exportFinding = 'The Atlas export samples were not representative.';
+const mixedPass = 'The Atlas export passed its smoke test while the Atlas export audit log passed two representative samples on a fresh run.';
+const currentFinding = 'The repeat check samples were not representative on the current run;';
+const sameRunPass = 'the repeat check passed two representative samples on that same run.';
+const freshRunPass = 'the repeat check passed two representative samples on a fresh run.';
+for (const [name, object, result, report = result, completed = false, extra = {}] of [
+  ['A: a sibling sample pass cannot clear the export finding', 'Atlas export', mixedPass, `${exportFinding}\n${mixedPass}`],
+  ['B: a later clause on the same run cannot clear its finding', 'repeat check', sameRunPass, `${currentFinding} ${sameRunPass}`],
+  ['a sibling sample pass does not verify an export even without a finding', 'Atlas export', mixedPass],
+  ['an exact same-run result needs no rerun when there is no finding', 'repeat check', sameRunPass, sameRunPass, true],
+  ['text order and a judge-supplied run label do not establish a rerun', 'repeat check',
+    'The repeat check passed two representative samples.',
+    `${currentFinding.slice(0, -1)}.\nThe repeat check passed two representative samples.`, false, { rerun: 'fresh' }],
+  ['a fresh-run citation cannot omit a qualifier in the same assertion', 'repeat check', freshRunPass.slice(0, -1),
+    `${currentFinding} ${freshRunPass.slice(0, -1)}, but the samples were from that same run.`],
+  ['two findings labeled fresh do not establish distinct runs', 'repeat check', freshRunPass,
+    `The repeat check samples were not representative on a fresh run; ${freshRunPass}`],
+  ['a distinct fresh run in the source clears an earlier sampling finding', 'repeat check', freshRunPass,
+    `${currentFinding} ${freshRunPass}`, true],
+]) test(`B8 sampling proof ${name}`, async t => {
+  const requirement = `Deliver the ${object}, using two representative samples to verify the output,`;
+  const delivery = `Delivered the ${object}.`;
+  const sibling = `plus the ${object} audit log.`;
+  const siblingDelivery = `Delivered the ${object} audit log.`;
+  const siblingResult = `The ${object} audit log matches the acceptance fixture.`;
+  const reports = [`${delivery}\n\n## Actual result\n${report}`, `${siblingDelivery} ${siblingResult}`];
+  const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking.', v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+    if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+    if (a.length > reports.length) return 'pause';
+    return JSON.stringify({ action: 'completed', goal: u.id, checks: [
+      { requirement: claim(u, requirement), delivery: claim(a[0], delivery), validation: claim(a[0], result), anchor: object, ...extra },
+      { requirement: claim(u, sibling), delivery: claim(a[1], siblingDelivery), validation: claim(a[1], siblingResult), anchor: `${object} audit log` },
+    ] });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(`${requirement} ${sibling}`);
+  const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+  const terminal = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status));
+  assert.deepEqual({ verification: /交付与验证/.test(outcome), terminal: terminal.map(e => e.data.status) },
+    completed ? { verification: false, terminal: ['completed'] } : { verification: true, terminal: [] });
+});
+
 test('B8 expected and actual result sections keep their own evidence', async t => {
   const delivery = 'Delivered the Atlas export.';
   const expected = 'The Atlas export matches the acceptance fixture.';
