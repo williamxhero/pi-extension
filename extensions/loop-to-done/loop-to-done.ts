@@ -730,7 +730,7 @@ function failureSubjects(quote: string, siblings: string[], wholePeer = false) {
 
 const peerCheckName = String.raw`(?:first|repeat) check`;
 const plainPeerCheck = new RegExp(`^(${peerCheckName}) (?:passed|failed)$`);
-const plainPeerLabel = new RegExp(String.raw`^${actualResultTitle.source} \(${peerCheckName}\)$`, "i");
+const plainPeerLabel = new RegExp(String.raw`^${actualResultTitle.source} \((${peerCheckName})\)$`, "i");
 
 function plainPeerCheckGroup(heading: string, colon: number, titleSubject: string, siblings: string[]) {
   const parts = proofSpans(heading.slice(colon + 1), false, colon + 1);
@@ -768,12 +768,15 @@ function contradictionScope({ quote, start, end, peer }: ReportSpan, siblings: s
   const wholeAssertion = subjects.size > 0
     && (!!titleSubject || (!contrary(title) && !related(anchor, title)))
     && (!!(payloadSubjects.length || titledFailure) || !related(anchor, payload));
-  const labeledFailure = payloadSubjects.length > 0 && (titleSubject !== undefined || plainPeerLabel.test(name));
+  const checkLabel = plainPeerLabel.exec(name)?.[1];
+  const labeledFailure = payloadSubjects.length > 0 && (titleSubject !== undefined || checkLabel !== undefined);
   const singleFinding = single && !/[:：]/.test(heading.slice(split + 1)) && (wholeAssertion || titledFailure || labeledFailure);
   const checkGroup = titleSubject !== undefined && plainPeerCheckGroup(heading, split, titleSubject, siblings);
 
   for (const subject of payloadSubjects) subjects.add(subject);
   if (titleSubject) subjects.add(titleSubject);
+  // A check label is not neutral when it names an exact required artifact.
+  if (checkLabel !== undefined && siblings.includes(checkLabel)) subjects.add(checkLabel);
   // Disagreement rules out exemption, not relevance to any exact subject.
   return { subjects, exclusive: (singleFinding || checkGroup) && subjects.size === 1 };
 }
