@@ -1055,6 +1055,8 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
       `Example report format:\nActual result:\n${failed}`, true, false],
     ['B8 boundary: a two-space outer peer reports a later failure',
       '## Example report format\nSample format.\n\n  ## Actual result: The Atlas export failed the repeat check.', false, false],
+    ['B8 uncertainty: a closed ordered-list fence cannot hide a later outer failure',
+      '## Example report format\n1. ```text\n   Sample format.\n   ```\n\n  ## Actual result: The Atlas export failed the repeat check.', false, false],
     ['B8 boundary: a heading below the list content indent is an outer peer',
       ` ## Example report format\n1. Sample format.\n\n  ## Actual result:\n${failed}`, false, false],
     ['B8 boundary: a heading at the list content indent stays inside the example',
@@ -1069,6 +1071,8 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
       `## Example report format\n-\tSample format.\n\n  ## Actual result: ${failed}`, false, false],
     ['B8 boundary: an inline actual failure after an expected result requires verification',
       'Expected result: Both samples are representative. Actual result: The Atlas export samples were not representative.', false, false],
+    ['B8 uncertainty: a split inline actual label cannot hide a later sample finding',
+      `## Expected result: Both samples are representative. Actual result:\n${failed}`, false, false],
     ['B8 boundary: a failure only in the expected part of a mixed line does not veto the pass',
       `Expected result: ${failed} Actual result: ${passed}`, true, false],
     ['B8 boundary: an inline actual marker inside a fence does not veto the pass',
@@ -1103,7 +1107,8 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
     await pi.prompt(requirement + (compound ? ' ' + sibling : ''));
     const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
     assert.match(outcome, valid ? /已完成/ : /交付与验证/);
-    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
+    const terminal = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status));
+    assert.deepEqual(terminal.map(e => e.data.status), valid ? ['completed'] : []);
   });
 });
 
@@ -1124,6 +1129,8 @@ test('B8 expected and actual result sections keep their own evidence', async t =
       `${delivery}\nExample report format:\n\`\`\`text\nActual result: ${passed}\n\`\`\`\n\n## Actual result:\n${passed}`, passed, true],
     ['B8 context: a fence nested beneath the Markdown example cannot release a subheading',
       `${delivery}\n## Example report format\n\`\`\`text\nSample format.\n\`\`\`\n\n### Actual result\n${passed}`, passed],
+    ['B8 uncertainty: a list fence cannot prove that a dedented delimiter closed it',
+      `${delivery}\n## Example report format\n1. Sample format.\n   \`\`\`text\n   Sample output.\n\`\`\`\n  ## Actual result: ${passed}\n\`\`\``, passed],
     ['B8 context: a list fence does not bound a plain example',
       `${delivery}\nExample report format:\n- \`\`\`text\n  Sample format.\n\`\`\`\n\n## Actual result\n${passed}`, passed],
     ['B8 context: a Markdown list example cannot prove an actual pass',
@@ -1178,7 +1185,8 @@ test('B8 expected and actual result sections keep their own evidence', async t =
     await pi.prompt('Deliver the Atlas export.');
     const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
     assert.match(outcome, valid ? /已完成/ : /交付与验证/);
-    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
+    const terminal = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status));
+    assert.deepEqual(terminal.map(e => e.data.status), valid ? ['completed'] : []);
   });
 });
 
