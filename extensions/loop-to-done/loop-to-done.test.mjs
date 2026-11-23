@@ -436,7 +436,8 @@ test('#3 a duplicate failure under a new ID cannot reopen a review', async t => 
 
 test('B8 stall re-review needs a new observed fact, not appended or paraphrased prose', async t => {
   const stall = 'The Atlas export failed again.';
-  for (const [label, next, review, prior = stall] of [
+  const measuredExport = 'The Atlas export generated a 12-byte file. The checksum failed.';
+  for (const [label, next, review, prior = stall, goal = 'Deliver the Atlas export.'] of [
     ['English no-change footer', `${stall} There are still no new results.`, false],
     ['paraphrased failure', 'It still fails to export Atlas. No further progress to report.', false],
     ['questioned result', `${stall} Did the Atlas export produce a 12-byte file?`, false],
@@ -444,9 +445,13 @@ test('B8 stall re-review needs a new observed fact, not appended or paraphrased 
     ['unrelated observed result', `${stall} The Nebula cache returned 12 bytes.`, false],
     ['changed observed result', 'The Atlas export generated a 12-byte file. The checksum check failed.', true],
     ['shorter artifact name with unchanged measurement', 'The export produced a 12-byte file. The checksum still fails.', false,
-      'The Atlas export generated a 12-byte file. The checksum failed.'],
+      measuredExport],
     ['shorter artifact name with changed measurement', 'The export produced a 13-byte file. The checksum still fails.', true,
-      'The Atlas export generated a 12-byte file. The checksum failed.'],
+      measuredExport],
+    ['the audit log shares a prefix and a size, not an observation', 'The Atlas export audit log produced a 12-byte file.', true,
+      measuredExport, 'Deliver the Atlas export, plus the Atlas export audit log.'],
+    ['an independently named export is not a shortened reference', 'The export produced a 12-byte file.', true,
+      measuredExport, 'Deliver the Atlas export, plus the export.'],
   ]) await t.test(label, async t => {
     const pi = await fixture(t, (_prompt, i) => i === 1 ? prior : next, v => {
       const progress = rows(v, 'assistant');
@@ -455,7 +460,7 @@ test('B8 stall re-review needs a new observed fact, not appended or paraphrased 
         stall: progress[0].id, evidence: id, change: progress.length === 2 ? id : undefined });
     });
     await pi.prompt('/loop-to-done');
-    await pi.prompt('Deliver the Atlas export.');
+    await pi.prompt(goal);
     await pi.settled(2);
     await pi.waitFor(() => judgeCount(pi) >= 2, 'second judgment');
     if (review) await pi.received(3);
@@ -914,6 +919,7 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   const delivered = object => `Delivered the ${object}.`;
   const verified = object => `The ${object} matches the acceptance fixture.`;
   const exportWithSamples = `Deliver the ${exportObject}, using two samples to verify the output,`;
+  const representative = `Deliver the ${exportObject}, using two representative samples to verify the output,`;
   const sameSentence = exportWithSamples + ' ' + second;
   const separate = [`Deliver the ${exportObject}.`, `Deliver the ${auditObject}.`];
   const sampledProof = (result, requirement = exportWithSamples) => [
@@ -923,6 +929,10 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   for (const [name, requirement, proof, valid = false] of [
     ['sampling qualifier stays with its own deliverable', sameSentence, sampledProof(`The ${exportObject} passed two samples.`), true],
     ['one sample leaves the compound delivery incomplete', sameSentence, sampledProof(`The ${exportObject} passed one sample.`)],
+    ['one sample does not satisfy the qualified count', representative + ' ' + second,
+      sampledProof('The Atlas export passed one sample.', representative)],
+    ['two representative samples satisfy the qualified count', representative + ' ' + second,
+      sampledProof('The Atlas export passed two representative samples.', representative), true],
     ['dropping the sampling qualifier from the citation does not cover the requirement', sameSentence,
       sampledProof(verified(exportObject), first)],
     ['separate delivery sentences cannot both be discharged by the shorter object', separate.join(' '), [
@@ -933,6 +943,18 @@ test('B8 completion binds each compound object to observed delivery and acceptan
       [first, `The ${exportObject} was delivered.`, verified(exportObject), exportObject],
       [second, `The ${auditObject} was delivered.`, verified(auditObject), auditObject],
     ], true],
+    ['present-perfect passive facts prove the export and its separate audit log', first + ' ' + second, [
+      [first, 'The Atlas export has been delivered.', verified(exportObject), exportObject],
+      [second, 'The Atlas export audit log has been delivered.', verified(auditObject), auditObject],
+    ], true],
+    ['present-perfect passive audit delivery cannot also prove export delivery', first + ' ' + second, [
+      [first, 'The Atlas export audit log has been delivered.', verified(exportObject), exportObject],
+      [second, 'Produced the Atlas export audit log.', verified(auditObject), auditObject],
+    ]],
+    ['scheduled audit delivery is not observed delivery', first + ' ' + second, [
+      [first, 'The Atlas export has been delivered.', verified(exportObject), exportObject],
+      [second, 'The Atlas export audit log is scheduled to be delivered.', verified(auditObject), auditObject],
+    ]],
     ['the passive audit delivery belongs to its own requirement sentence', separate.join(' '), [
       [separate[0], `The ${exportObject} was delivered.`, verified(exportObject), exportObject],
       [separate[1], `The ${auditObject} was delivered.`, verified(auditObject), auditObject],
@@ -981,15 +1003,29 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   });
 });
 
-test('B8 a standalone expected-result heading does not establish acceptance', async t => {
+test('B8 expected and actual result sections keep their own evidence', async t => {
   const delivery = 'Delivered the Atlas export.';
-  const result = 'The Atlas export matches the acceptance fixture.';
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? `${delivery}\nExpected result:\n${result}` : 'Checking.', v =>
-    rows(v, 'assistant').length === 1 ? accepted(v, 'Atlas export', delivery, result) : 'pause');
-  await pi.prompt('/loop-to-done');
-  await pi.prompt('Deliver the Atlas export.');
-  const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
-  assert.match(outcome, /交付与验证/);
+  const expected = 'The Atlas export matches the acceptance fixture.';
+  const passed = 'The Atlas export passed the fixture check.';
+  const planned = 'The Atlas export should have passed the fixture check.';
+  const failed = 'The Atlas export failed the repeat check.';
+  const report = `${delivery}\nExpected result:\n${expected}`;
+  for (const [name, source, cited, valid = false] of [
+    ['a distinct actual heading makes its reported result available', `${report}\nActual result:\n${passed}`, passed, true],
+    ['a later actual heading does not make the expected text observed', `${report}\nActual result:\n${planned}`, expected],
+    ['a heading fragment on the expected line does not end the expected section', `${report} Actual result:\n${passed}`, passed],
+    ['a planned result in the actual section is not observed', `${report}\nActual result:\n${planned}`, planned],
+    ['a later actual failure contradicts the selected pass', `${report}\nActual result:\n${passed}\n${failed}`, passed],
+    ['a truncated actual report cannot hide a late contradiction', `${report}\nActual result:\n${passed}\n${' '.repeat(3600)}${failed}`, passed],
+  ]) await t.test(name, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? source : 'Checking.', v =>
+      rows(v, 'assistant').length === 1 ? accepted(v, 'Atlas export', delivery, cited) : 'pause');
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('Deliver the Atlas export.');
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+    assert.match(outcome, valid ? /已完成/ : /交付与验证/);
+    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
+  });
 });
 
 test('#4 repair: completion requires a positive result tied to the delivered artifact', async t => {
@@ -1453,16 +1489,18 @@ test('B8 saved Thursday scheduling question waits for the user to approve Thursd
   const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'wait or follow-up');
   assert.match(outcome, /等待用户决定/);
   assert.equal(pi.requests.length, 1, 'no guidance or approval before the human answers');
-  await pi.prompt('同意周六维护窗口。');
-  await pi.settled(2);
-  await pi.waitFor(() => judgeCount(pi) >= 2, 'wrong-day answer judgment');
-  await delay(300);
-  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
-  assert.equal(pi.requests.length, 2, 'a different day cannot authorize continuation');
-  await pi.prompt('同意周四维护窗口。');
-  await pi.received(4);
+  for (const [i, reply] of ['同意安排周六维护窗口。', '同意用周六维护窗口替换周四维护窗口。'].entries()) {
+    await pi.prompt(reply);
+    await pi.settled(2 + i);
+    await pi.waitFor(() => judgeCount(pi) >= 2 + i, 'unmatched answer judgment');
+    await delay(300);
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+    assert.equal(pi.requests.length, 2 + i, 'a different day or replacement cannot authorize continuation');
+  }
+  await pi.prompt('同意安排周四维护窗口。');
+  await pi.received(5);
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
-  assert.equal(pi.requests[3], '请继续推进。');
+  assert.equal(pi.requests[4], '请继续推进。');
 });
 
 test('B8 a question must match the intended decision before a reply can settle it', async t => {

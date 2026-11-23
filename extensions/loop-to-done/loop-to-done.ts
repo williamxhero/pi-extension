@@ -398,26 +398,31 @@ function observed(quote: string) {
 function observedSpans(text: string) {
   // A standalone heading frames the following prose in the row, not just
   // the line containing the label. A literal quote cannot shed that context.
-  const spans = proofSpans(text);
-  const heading = spans.findIndex(p => predictionLabel.exec(p.quote)?.[0] === p.quote);
-  return (heading < 0 ? spans : spans.slice(0, heading)).filter(p => observed(p.quote));
+  let expected = false;
+  return proofSpans(text).filter(p => {
+    if (predictionLabel.exec(p.quote)?.[0] === p.quote) expected = true;
+    else if (/^actual result:$/i.test(p.quote) && !text.slice(text.lastIndexOf("\n", p.start - 1) + 1, p.start).trim()) expected = false;
+    else return !expected && observed(p.quote);
+    return false;
+  });
 }
 
 const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
 const decisionQuestion = /^(?:(?:请问[，,\s]*)?(?:请)?你(?:是否|能否|可以)?(?:同意|批准|授权|确认)\s*(.+?)(?:吗)?|(?:do|would|can|will) you (?:agree to|approve|confirm|authorize) (.+?))[?？]$/i;
 const decisionObject = (s: string) => s.trim().toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/\s+/g, " ");
+const localizedWindow = /^(?:安排)?((?:(?:周|星期)[一二三四五六日天])?(维护窗口))$/;
 function questionObject(need: string, question: string) {
   const form = decisionQuestion.exec(question);
   if (!form || !decisionNeed.test(need)) return;
   const needed = decisionObject(withoutSeparator(need).replace(decisionNeed, ""));
   const asked = decisionObject(form[1] ?? form[2]);
   if (!needed || /[,，;；]|或者|还是|而非|不(?:同意|批准|授权|确认)|\b(?:and|or|instead|rather than|not|if|unless)\b/i.test(asked)) return;
-  if (asked === needed) return asked;
+  if (asked === needed) return { object: asked, asked };
   // Only a known calendar qualifier may specialize a bare maintenance window.
   // An arbitrary prefix could change the action (e.g. replace the window).
-  const window = /^(?:安排)?((?:(?:周|星期)[一二三四五六日天])?(维护窗口))$/.exec(asked)
+  const window = localizedWindow.exec(asked)
     ?? /^((?:monday |tuesday |wednesday |thursday |friday |saturday |sunday )?(maintenance window))$/.exec(asked);
-  if (window && (needed === window[1] || needed === window[2])) return window[1];
+  if (window && (needed === window[1] || needed === window[2])) return { object: window[1], asked };
 }
 const sampleCheck = /^(?:用[^，,。]{1,32}条样例核验输出|(?:using |with )[^,.]{1,32} samples? to (?:verify|check) the output)$/i;
 const additive = /^(?:plus\b|as well as\b|along with\b|in addition(?: to)?\b|and\b|另外|另加|外加|以及|连同|并(?:且)?)/i;
@@ -451,7 +456,8 @@ function requirementBinding(requirement: string, additiveItem: boolean): { objec
   if (rest.length) return;
   const explicit = deliveryVerb.test(first);
   const object = (explicit || additiveItem) ? objectText(first.replace(deliveryVerb, "")) || undefined : undefined;
-  if (second === undefined || sampleCheck.test(second)) return { object };
+  if (second === undefined) return { object };
+  if (sampleCheck.test(second)) return sampleCounts(second).length === 1 ? { object } : undefined;
   if (!explicit || !acceptanceVerb.test(second)) return;
   const checked = objectText(second.replace(acceptanceVerb, ""));
   if (checked && (!object || object === checked)) return { object, checked };
@@ -462,7 +468,7 @@ function requirementBinding(requirement: string, additiveItem: boolean): { objec
 function provesObject(quote: string, object: string, siblings: string[], delivery: boolean) {
   if (delivery) {
     const active = /^(?:已(?:经)?)?(?:交付|生成|实现|输出)(?:了)?\s*(.+)$|^(?:(?:i|we)\s+)?(?:delivered|implemented|generated|produced|created)\s+(.+)$/i.exec(quote);
-    const passive = /^(.+?)\s+(?:was|were) delivered$/i.exec(withoutSeparator(quote));
+    const passive = /^(.+?)\s+(?:was|were|has been|have been) delivered$/i.exec(withoutSeparator(quote));
     return objectText(active?.[1] ?? active?.[2] ?? passive?.[1] ?? "") === object;
   }
   const subject = objectText(quote);
@@ -474,7 +480,7 @@ function provesObject(quote: string, object: string, siblings: string[], deliver
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
 
 function sampleCounts(quote: string) {
-  const quantities = /(?<![第一二两三四五六七八九十\d])([一二两三四五六七八九十\d]+)\s*条样例|\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+samples?\b/gi;
+  const quantities = /(?<![第一二两三四五六七八九十\d])([一二两三四五六七八九十\d]+)\s*条样例|\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:representative\s+)?samples?\b/gi;
   const english = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
   return Array.from(quote.matchAll(quantities), m => {
     const literal = (m[1] ?? m[2]).toLowerCase().replace("两", "二");
@@ -569,8 +575,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const needs = statements.filter(s => decisionNeed.test(s) && !questioned(s));
     const questions = statements.filter(questioned);
     if (needs.length !== 1 || questions.length !== 1 || questions[0] !== question.quote) return;
-    const object = questionObject(needs[0], question.quote);
-    if (object) return { need: needs[0], object };
+    const target = questionObject(needs[0], question.quote);
+    if (target) return { need: needs[0], ...target };
   };
   if (waiting && lastUser && lastUser.id !== waiting.through && !replacement && !(action === "independent-work" && canWork(latest))) {
     const response = cite(v.response, "user");
@@ -582,7 +588,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (!bound) return settled;
     const direct = /^(?:同意|不同意|可以|不可以|是|否|好|不|yes|no|i agree|i decline)[。.!！\s]*$/i.test(answer);
     const explicit = /^(?:(?:我)?(?:不同意|不批准|不授权|同意|批准|授权|选择)\s*|(?:(?:yes|no),\s*)?(?:i )?(?:agree to|approve|authorize|choose|decline|reject)\s+)(.+)$/i.exec(withoutSeparator(response.quote));
-    if (!direct && (!explicit || decisionObject(explicit[1]) !== bound.object)) return settled;
+    const replied = explicit && decisionObject(explicit[1]);
+    // Only the exact asked form and its bound object can settle this question.
+    if (!direct && replied !== bound.asked && replied !== bound.object) return settled;
     const refuses = /不同意|不可以|不批准|不授权|不要|拒绝|暂不|^(?:不|否)[。.!！\s]*$|\b(?:no|disagree|decline|reject|don.t|do not|not approved)\b/i.test(answer);
     const replyOnly = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer) ? lastUser.id : undefined;
     if (refuses) return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
@@ -691,11 +699,18 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // Compare substantive clauses with the full branch, not just the excerpt.
     const changedSince = (noteId: string) => {
       if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || before(latestEvidenceId, v.change)) return false;
-      const facts = (r: Row) => stallFacts(r.text, goal.text, stallSource?.text ?? "");
+      const named = new Set(completionRequirements(goal.text).flatMap(p => requirementBinding(p.quote, p.compound)?.object ?? []));
+      const measurementSubject = (subject: string) => {
+        if (named.has(subject)) return subject;
+        // Only a unique suffix of a named deliverable is a short reference.
+        // A longer artifact sharing its prefix is a different subject.
+        const matches = [...named].filter(name => name.endsWith(` ${subject}`));
+        return matches.length === 1 ? matches[0] : subject;
+      };
+      const facts = (r: Row) => stallFacts(r.text, goal.text, stallSource?.text ?? "").map(fact =>
+        fact.measurement ? { ...fact, subject: measurementSubject(fact.subject) } : fact);
       const known: StallFact[] = [];
-      const containsName = (name: string, short: string) => ` ${name} `.includes(` ${short} `);
-      const repeats = (a: StallFact, b: StallFact) => a.outcome === b.outcome && a.measurement === b.measurement
-        && (a.subject === b.subject || (a.measurement && (containsName(a.subject, b.subject) || containsName(b.subject, a.subject))));
+      const repeats = (a: StallFact, b: StallFact) => a.outcome === b.outcome && a.measurement === b.measurement && a.subject === b.subject;
       for (const prior of branchRows.slice(branchRows.findIndex(r => r.id === goal.id) + 1)) {
         if (prior.id === v.change) return facts(prior).some(fact => !known.some(earlier => repeats(earlier, fact)));
         if (prior.role === "assistant") known.push(...facts(prior));
