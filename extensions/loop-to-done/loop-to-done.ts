@@ -448,9 +448,11 @@ function observed(quote: string) {
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): ProofSpan[] {
   const spans: ProofSpan[] = [];
   let report: "actual" | "expected" | "mixed" = "actual";
+  let expectedLevel: number | undefined;
   let example: { level?: number; next?: "fence" | "heading" } | undefined;
   let fence: { marker: string; quoted: boolean; boundsExample: boolean } | undefined;
   let uncertainFence = false;
+  let afterQuote = false;
   let list: { indent: number; certain: boolean } | undefined;
   let paragraph = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
@@ -459,39 +461,38 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
     const quoteLine = /^ {0,3}> ?(.*)$/s.exec(line)?.[1];
     if (fence) {
       const inside = fence.quoted ? quoteLine : line;
-      if (inside === undefined) {
-        // The quote ended without a verified closer. Scan this line as a
-        // possible finding, but don't let it or a later line supply proof.
-        if (mode === "proof") break;
-        uncertainFence = true;
+      if (inside === undefined) break; // Unverified quoted closer; proof scan only.
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
+      if (closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
+        if (fence.boundsExample && example) example.next = "heading";
+        afterQuote = false;
         fence = undefined;
-      } else {
-        const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
-        if (closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
-          if (fence.boundsExample && example) example.next = "heading";
-          fence = undefined;
-        }
-        continue;
       }
+      continue;
     }
-    if (/^[ \t]*$/.test(line)) { paragraph = false; continue; }
+    if (/^[ \t]*$/.test(line)) { paragraph = afterQuote = false; continue; }
     const trimmed = line.trim();
     const indent = /^ */.exec(line)![0].length;
     const atBlockIndent = /^ {0,3}\S/.test(line);
     // Track only the containing list's content indent. A blank line alone
     // doesn't end a list, and a dedented paragraph may be a lazy continuation.
     const prefix = /^(?:(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/.exec(trimmed)?.[0] ?? "";
+    const quoted = prefix.includes(">");
     const markdown = trimmed.slice(prefix.length);
     const atx = /^(#{1,6})[ \t]+(.+)$/s.exec(markdown);
     const heading = atBlockIndent && !prefix ? atx : undefined;
     const opening = /^(`{3,}|~{3,})(.*)$/s.exec(markdown);
-    // The delimiter itself cannot prove that a container ended. Once its
-    // provenance is uncertain, another delimiter cannot restore it in this row.
-    if (opening && !uncertainFence) {
-      // Only a single explicit quote prefix can contain a verified fence;
-      // it cannot bound an outer example or set outer report scope.
-      const quoted = quoteLine !== undefined && /^ {0,3}[`~]/.test(quoteLine);
-      if (list || (prefix && !quoted) || !atBlockIndent || (opening[1][0] === "`" && opening[2].includes("`"))) {
+    // Without an independent boundary, bare prose may still belong to a
+    // quote. Don't interpret lazy continuations as evidence or section labels.
+    const independentHeading = heading && (!list || indent < list.indent);
+    if (mode === "proof" && afterQuote && !quoted && !independentHeading && !opening) continue;
+    afterQuote = quoted;
+    // Quote delimiters never set the reading mode for unquoted findings.
+    // For proof, retain only the simple quote/fence form; don't infer closure
+    // of a nested container or resume proof after an uncertain delimiter.
+    if (opening && !uncertainFence && (!quoted || mode === "proof")) {
+      const simpleQuotedFence = quoted && quoteLine !== undefined && /^ {0,3}[`~]/.test(quoteLine);
+      if (list || (prefix && !simpleQuotedFence) || !atBlockIndent || (opening[1][0] === "`" && opening[2].includes("`"))) {
         if (mode === "proof") break;
         uncertainFence = true;
       } else {
@@ -510,7 +511,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
     if (uncertainFence) {
       // Keep possible findings for the usual chronology and artifact checks.
       // Exclude explicit sample/quote text, but do not trust section extents.
-      if (prefix.includes(">") || ((atx || label) && exampleTitle.test(title))) continue;
+      if (quoted || ((atx || label) && exampleTitle.test(title))) continue;
       const candidate = expectedTitle.test(title) ? inlineActualSuffix(label?.[2] ?? "")
         : label && actualTitle.test(title) ? label[2] : content;
       if (candidate) addSuffix(candidate);
@@ -526,11 +527,18 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
       list = { indent: indent + marker.length + padding,
         certain: !gap.includes("\t") && (!paragraph || (hasBody && /^(?:[-+*]|1[.)])$/.test(marker))) };
     }
-    paragraph = !heading && !rule;
+    paragraph = !heading && !rule && !quoted;
+    // Exclude the entire explicitly quoted line, not just its prefix or
+    // labels: later sentences on the same line are still inside the quote.
+    if (quoted) {
+      if (example) example.next = undefined;
+      continue;
+    }
     const headingLevel = heading?.[1].length;
     const outerLevel = list ? undefined : headingLevel;
     const possibleHeading = mode === "contradiction" && headingLevel !== undefined && !list?.certain;
     const actual = atBlockIndent && !prefix && (outerLevel !== undefined || possibleHeading || (!atx && label)) && actualTitle.test(title);
+    const wasExample = example !== undefined;
     if (example) {
       const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;
       const afterFencedExample = example.next === "heading" && outerLevel !== undefined && indent === 0 && actual;
@@ -546,12 +554,19 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
       example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
     }
-    // Quoted result labels are not independent report sections.
-    if (prefix.startsWith(">") && (expectedTitle.test(title) || actualTitle.test(title))) continue;
     const expectedLabel = !prefix && (heading || label) && expectedTitle.test(title);
     if (actual) {
       report = "actual";
       if (label?.[2]) addSuffix(label[2]);
+      continue;
+    }
+    // A peer (or parent) can end the latest non-actual scope without
+    // establishing a new actual one. Keep its findings only as contradictions.
+    if (!expectedLabel && outerLevel !== undefined && (report === "expected"
+      ? expectedLevel === undefined || outerLevel <= expectedLevel
+      : wasExample)) {
+      report = "mixed";
+      if (mode === "contradiction") addSuffix(label?.[2] || content);
       continue;
     }
     // Only skip a prefix known to be expected. In mixed continuation text,
@@ -567,10 +582,13 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
       }
     }
     if (expectedLabel) {
-      if (heading || !label?.[2]) report = "expected";
+      if (heading || !label?.[2]) {
+        report = "expected";
+        expectedLevel = outerLevel;
+      }
       continue;
     }
-    if (report === "actual" || (report === "mixed" && mode === "contradiction" && !prefix.includes(">"))) {
+    if (report === "actual" || (report === "mixed" && mode === "contradiction")) {
       spans.push(...proofSpans(line, false, offset));
     }
   }
