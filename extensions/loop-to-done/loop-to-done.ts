@@ -713,16 +713,35 @@ const simpleSiblingFailure = [
   /^(?:的)?(?:(?:样例|样本|输出|验收|测试|验证|核验|校验|结果)(?:均|都|仍|已)*)?(?:失败|未通过|未验证|未交付|未完成|未实现|不匹配|与预期不一致|不具(?:有|备)?代表性|没有代表性|缺乏代表性)$/,
 ];
 
-function failureSubjects(quote: string, siblings: string[]) {
+const directQualityFailure = new RegExp(String.raw`^ (?:was|were|is|are) (?:not representative|${sampleQuality})$`);
+
+function failureSubjects(quote: string, siblings: string[], wholePeer = false) {
   if (questioned(quote)) return [];
   const report = objectText(quote);
-  return siblings.filter(name => report.startsWith(name)
-    && simpleSiblingFailure.some(pattern => pattern.test(report.slice(name.length))));
+  return siblings.filter(name => {
+    if (!report.startsWith(name)) return false;
+    const predicate = report.slice(name.length);
+    // A colon can be part of an exact artifact name. In that reading the
+    // name itself, not another noun after it, can carry the quality finding.
+    return simpleSiblingFailure.some(pattern => pattern.test(predicate))
+      || (wholePeer && /[:：]/.test(name) && directQualityFailure.test(predicate));
+  });
+}
+
+function plainPeerCheckGroup(heading: string, colon: number, titleSubject: string, siblings: string[]) {
+  const parts = proofSpans(heading.slice(colon + 1), false, colon + 1);
+  return parts.length > 0 && parts.every(({ quote, end }, i) => {
+    if (questioned(quote) || (i < parts.length - 1 && !/[；;]$/.test(quote))) return false;
+    const check = /^((?:first|repeat) check) (?:passed|failed)$/.exec(withoutSeparator(quote).replace(/\s+/g, " ").toLowerCase());
+    if (!check) return false;
+    const wholeSubject = i === 0 ? objectText(heading.slice(0, end)).replace(/ (?:passed|failed)$/, "") : undefined;
+    return !siblings.some(name => name !== titleSubject && (name === check[1] || name === wholeSubject));
+  });
 }
 
 function contradictionScope({ quote, start, end, peer }: ReportSpan, siblings: string[], anchor: string,
   contrary: (s: string) => boolean) {
-  const subjects = new Set(failureSubjects(quote, siblings));
+  const subjects = new Set(failureSubjects(quote, siblings, !!peer));
   let bounded = true;
   if (peer) {
     const throughFinding = peer.quote.slice(0, end - peer.start);
@@ -734,10 +753,12 @@ function contradictionScope({ quote, start, end, peer }: ReportSpan, siblings: s
       const payload = quote.slice(Math.max(0, peer.start + split + 1 - start)).trimStart();
       const payloadSubjects = failureSubjects(payload, siblings);
       const predicate = withoutSeparator(payload).replace(/\s+/g, " ").toLowerCase();
-      // A bare predicate can bind to an exact title only in the part that
-      // contains its colon, not across preceding, potentially unparsed claims.
-      const titledFailure = titleSubject !== undefined && start === peer.start && !questioned(payload)
-        && simpleSiblingFailure.some(pattern => pattern.test(` ${predicate}`) || pattern.test(predicate));
+      // A bare check can inherit the title only within an uninterrupted
+      // sequence of plain checks. Keep each finding's own span for chronology.
+      const titledFailure = titleSubject !== undefined && (
+        (start === peer.start && !questioned(payload)
+          && simpleSiblingFailure.some(pattern => pattern.test(` ${predicate}`) || pattern.test(predicate)))
+        || plainPeerCheckGroup(throughFinding, split, titleSubject, siblings));
       // Don't exempt on a preferred split or an exact label alone. A
       // competing, unparsed reference to the current check also vetoes scope.
       bounded = !!(subjects.size || payloadSubjects.length || titledFailure)

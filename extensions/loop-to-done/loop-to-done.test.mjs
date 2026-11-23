@@ -934,6 +934,12 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   const representative = `Deliver the ${exportObject}, using two representative samples to verify the output,`;
   const sameSentence = exportWithSamples + ' ' + second;
   const separate = [`Deliver the ${exportObject}.`, `Deliver the ${auditObject}.`];
+  const sampleObject = 'Atlas export: Samples';
+  const sampleRequirement = `Deliver the ${sampleObject}, using two representative samples to verify the output.`;
+  const colonObjectProof = footer => [
+    [sampleRequirement, delivered(sampleObject), `The ${sampleObject} passed two representative samples.`, sampleObject],
+    [separate[0], delivered(exportObject), verified(exportObject), exportObject, footer],
+  ];
   const sampledProof = (result, requirement = exportWithSamples, footer = '') => [
     [requirement, delivered(exportObject), result, exportObject],
     [second, delivered(auditObject), verified(auditObject), auditObject, footer],
@@ -960,6 +966,10 @@ test('B8 completion binds each compound object to observed delivery and acceptan
     ['an actual nonrepresentative finding for the export vetoes its qualified pass', representative + ' ' + second,
       sampledProof('The Atlas export passed two representative samples.', representative,
         'The Atlas export samples were not representative.')],
+    ['an exact colon-bearing artifact and the shorter export can both be proven', sampleRequirement + ' ' + separate[0],
+      colonObjectProof(), true],
+    ['a heading also read as a full assertion vetoes the colon-bearing artifact pass', sampleRequirement + ' ' + separate[0],
+      colonObjectProof('\n## Expected result\nSamples should be representative.\n\n## Atlas export: Samples were not representative.')],
     ['an old audit log failure after the export pass does not veto either proven item', first + ' ' + second, [
       [first, delivered(exportObject), verified(exportObject), exportObject, 'The Atlas export audit log failed the first check.'],
       [second, delivered(auditObject), verified(auditObject), auditObject],
@@ -1099,6 +1109,14 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
       `## Expected result\n${passed}\n\n### Atlas export repeat check: failed.`, true, false],
     ['B8 peer subject: a later part of the heading carries the export failure',
       `## Expected result\n${passed}\n\n## Atlas export: first check passed; repeat check failed.`, false, false],
+    ['B8 peer subject: the exact audit log title scopes a sequence of plain checks',
+      `## Expected result\n${passed}\n\n## Atlas export audit log: first check passed; repeat check failed.`, true, true],
+    ['B8 peer subject: a different subject in the preceding check prevents exclusive scope',
+      `## Expected result\n${passed}\n\n## Atlas export audit log: The Atlas export passed the first check; repeat check failed.`, false, true],
+    ['B8 peer subject: unparsed qualifying text prevents exclusive scope for a later check',
+      `## Expected result\n${passed}\n\n## Atlas export audit log: first check passed against the shared fixture; repeat check failed.`, false, true],
+    ['B8 peer subject: a second label prevents exclusive scope for a later check',
+      `## Expected result\n${passed}\n\n## Atlas export audit log: first check passed; Actual result: check pending; repeat check failed.`, false, true],
     ['B8 peer subject: the exact audit log title scopes a bare failure',
       `## Expected result\n${passed}\n\n## Atlas export audit log: failed.`, true, true],
     ['B8 peer subject: matching exact title and payload scope the failure to the audit log',
