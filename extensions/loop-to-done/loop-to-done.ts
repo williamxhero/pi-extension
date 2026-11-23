@@ -431,7 +431,9 @@ const prospective = /计划|预计|预期(?:会|将|可)|有望|应当|待(?:验
 const notRun = /(?:尚未|还未|仍未|未曾|未|(?:还|根本)?没(?:有)?|不曾)(?:实际|真正|开始)?(?:核对|核实|核查|检查|核验|验证|验收|测试|试过|尝试|运行|执行|进行|启动|跑|做)|\b(?:untested|unchecked|unverified|yet to (?:check|verify|test|try|run|be (?:checked|verified|tested|tried|run|performed|executed))|not (?:yet )?(?:been )?(?:checked|verified|tested|tried|run|performed|executed)|(?:never|did not|didn['’]t) (?:run|ran|check|test|try|perform|execute))\b/i;
 const questioned = (quote: string) => /[?？]$/.test(quote);
 const expectedTitle = /^(?:预期(?:结果|输出)|(?:expected|predicted) (?:results?|outputs?|outcomes?|behaviou?r))\s*$/i;
-const actualTitle = /^(?:实际(?:结果|输出)|(?:actual|observed) (?:results?|outputs?|outcomes?|behaviou?r))\s*$/i;
+const actualResultTitle = /(?:实际(?:结果|输出)|(?:actual|observed) (?:results?|outputs?|outcomes?|behaviou?r))/;
+const actualTitle = new RegExp(`^${actualResultTitle.source}\\s*$`, "i");
+const inlineActualLabel = new RegExp(String.raw`(?:^|[ \t。！？；])${actualResultTitle.source}[ \t]*[:：][ \t]*`, "i");
 const exampleTitle = /^(?:examples?\b|sample (?:reports?|formats?|outputs?)\b|示例|例子|举例)/i;
 const predictionLabel = (s: string) => /[:：]/.test(s) && expectedTitle.test(s.split(/[:：]/, 1)[0].replace(/^#{1,6}\s+/, ""));
 function observed(quote: string) {
@@ -439,11 +441,13 @@ function observed(quote: string) {
     && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel(s.trimStart()));
 }
 
-function actualSpans(text: string): ProofSpan[] {
+function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): ProofSpan[] {
   const spans: ProofSpan[] = [];
   let expected = false;
   let example: { level?: number; next?: "fence" | "heading" } | undefined;
   let fence: { marker: string; valid: boolean; boundsExample: boolean } | undefined;
+  let list: { indent: number; certain: boolean } | undefined;
+  let paragraph = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     // Strip the line ending, not whitespace on the delimiter itself.
     const line = raw.replace(/\r?\n$/, "");
@@ -455,14 +459,28 @@ function actualSpans(text: string): ProofSpan[] {
       }
       continue;
     }
-    if (/^[ \t]*$/.test(line)) continue;
+    if (/^[ \t]*$/.test(line)) { paragraph = false; continue; }
     const trimmed = line.trim();
+    const indent = /^ */.exec(line)![0].length;
     const atBlockIndent = /^ {0,3}\S/.test(line);
-    // Recognize probable containers for exclusion, not as evidence that a
-    // bare delimiter or a nested heading can end one.
+    // Track only the containing list's content indent. A blank line alone
+    // doesn't end a list, and a dedented paragraph may be a lazy continuation.
     const prefix = /^(?:(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/.exec(trimmed)?.[0] ?? "";
     const markdown = trimmed.slice(prefix.length);
+    const atx = /^(#{1,6})[ \t]+(.+)$/s.exec(markdown);
+    const heading = atBlockIndent && !prefix ? atx : undefined;
     const opening = /^(`{3,}|~{3,})(.*)$/s.exec(markdown);
+    const rule = atBlockIndent && /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(trimmed);
+    const item = !rule && /^ {0,3}([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(line);
+    if (list && atBlockIndent && indent < list.indent && (!paragraph || heading || opening || rule || prefix || item)) list = undefined;
+    if (!list && item) {
+      const [, marker, gap] = item;
+      const hasBody = item[0].length < line.length;
+      const padding = hasBody && /^ {1,4}$/.test(gap) ? gap.length : 1;
+      list = { indent: indent + marker.length + padding,
+        certain: !gap.includes("\t") && (!paragraph || (hasBody && /^(?:[-+*]|1[.)])$/.test(marker))) };
+    }
+    paragraph = !heading && !opening && !rule;
     if (opening) {
       const valid = /^ {0,3}[`~]/.test(line) && (opening[1][0] !== "`" || !opening[2].includes("`"));
       // A lone, verified outer fence immediately after a plain label can
@@ -471,21 +489,21 @@ function actualSpans(text: string): ProofSpan[] {
       if (example) example.next = undefined;
       continue;
     }
-    const atx = /^(#{1,6})[ \t]+(.+)$/s.exec(markdown);
-    const heading = atBlockIndent && !prefix ? atx : undefined;
-    // Only a flush-left heading is an unambiguous example boundary here;
-    // indented headings can be continuations of list items.
-    const outerLevel = line.startsWith("#") ? heading?.[1].length : undefined;
+    const headingLevel = heading?.[1].length;
+    const outerLevel = list ? undefined : headingLevel;
     const body = atx?.[2] ?? markdown;
     const content = atx ? body.replace(/[ \t]+#+$/, "").trimEnd() : body;
     const label = /^([^:：]+)[:：][ \t]*(.*)$/s.exec(content);
     const title = (label?.[1] ?? content).trimEnd();
-    const actual = atBlockIndent && !prefix && (heading || label) && actualTitle.test(title);
-    const actualBody = actual ? label?.[2] : undefined;
+    const possibleHeading = mode === "contradiction" && headingLevel !== undefined && !list?.certain;
+    const actual = atBlockIndent && !prefix && (outerLevel !== undefined || possibleHeading || (!atx && label)) && actualTitle.test(title);
+    const bodyOffset = offset + line.length - line.trimStart().length + markdown.length - body.length;
     if (example) {
       const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;
-      const afterFencedExample = example.next === "heading" && outerLevel !== undefined && actual;
-      if (!peer && !afterFencedExample) {
+      const afterFencedExample = example.next === "heading" && outerLevel !== undefined && indent === 0 && actual;
+      // An unsupported boundary may expose a failure but cannot establish proof.
+      const possibleExit = possibleHeading && actual && (example.level === undefined || headingLevel <= example.level);
+      if (!peer && !afterFencedExample && !possibleExit) {
         example.next = undefined;
         continue;
       }
@@ -495,18 +513,26 @@ function actualSpans(text: string): ProofSpan[] {
       example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
     }
-    if (!prefix && (heading || label) && expectedTitle.test(title)) {
-      if (heading || !label?.[2]) expected = true;
-      continue;
-    }
+    // Quoted result labels are not independent report sections.
+    if (prefix.startsWith(">") && (expectedTitle.test(title) || actualTitle.test(title))) continue;
+    const expectedLabel = !prefix && (heading || label) && expectedTitle.test(title);
     if (actual) {
       expected = false;
-      if (actualBody) {
-        const indent = line.length - line.trimStart().length;
-        const headingPrefix = markdown.length - body.length;
-        const labelPrefix = content.length - actualBody.length;
-        spans.push(...proofSpans(actualBody, false, offset + indent + headingPrefix + labelPrefix));
+      if (label?.[2]) spans.push(...proofSpans(label[2], false, bodyOffset + content.length - label[2].length));
+      continue;
+    }
+    if (mode === "contradiction" && atBlockIndent && !prefix && (expected || expectedLabel)) {
+      // Do not switch section state on an inline label. Only scan its suffix
+      // for a possible contradiction; it is never citable as positive proof.
+      const skip = expectedLabel && label ? content.length - label[2].length : 0;
+      const marker = inlineActualLabel.exec(content.slice(skip));
+      if (marker) {
+        const start = skip + marker.index + marker[0].length;
+        spans.push(...proofSpans(content.slice(start), false, bodyOffset + start));
       }
+    }
+    if (expectedLabel) {
+      if (heading || !label?.[2]) expected = true;
       continue;
     }
     if (!expected) spans.push(...proofSpans(line, false, offset));
@@ -985,7 +1011,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         if (r.role !== "assistant") return false;
         if (r.partial) return true;
         const sameRow = r.id === validation.id;
-        return actualSpans(r.text).some(({ quote, start }) => {
+        return actualSpans(r.text, "contradiction").some(({ quote, start }) => {
           if (!contrary(quote)) return false;
           const subject = contradictedObject(quote, siblings);
           if (subject && binding.object && subject !== binding.object) return false;
