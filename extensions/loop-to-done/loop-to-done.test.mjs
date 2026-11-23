@@ -72,39 +72,90 @@ async function fixture(t, answer, judge, options = {}) {
 	const env = { ...process.env, PI_CODING_AGENT_DIR: cwd, PI_CODING_AGENT_SESSION_DIR: join(cwd, "sessions"), PI_SKIP_VERSION_CHECK: "1" };
 	const args = ["--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
 		"--no-tools", "--provider", "loopmock", "--model", "mock", "--extension"];
-	const child = spawn(command, [...launcherArgs, ...args, extension], { cwd, env, windowsHide: true });
+	const child = spawn(command, [...launcherArgs, ...args, extension], { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+	const closed = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
+	const running = () => child.pid && child.exitCode === null && child.signalCode === null;
 	const events = [];
+	const stdoutTail = [];
 	let stderr = "";
-	let spawnError;
-	child.on("error", (error) => { spawnError = error; });
+	let childError;
+	let stdinError;
+	let rpcReady = false;
+	child.on("error", (error) => { childError = error; });
+	child.stdin.on("error", (error) => { stdinError = error; });
 	child.stderr.on("data", (chunk) => { stderr += chunk; });
 	const output = createInterface({ input: child.stdout });
-	output.on("line", (line) => { if (line.startsWith("{")) events.push(JSON.parse(line)); });
-	t.after(async () => {
-		server.close();
-		server.closeAllConnections();
-		if (child.pid && child.exitCode === null && child.signalCode === null) {
-			const closed = once(child, "close");
-			child.stdin.end();
-			if (!await Promise.race([closed.then(() => true), delay(1_500, false, { ref: false })])) {
+	output.on("line", (line) => {
+		stdoutTail.push(line);
+		if (stdoutTail.length > 8) stdoutTail.shift();
+		if (line.startsWith("{")) events.push(JSON.parse(line));
+	});
+	function diagnostics({ code = child.exitCode, signal = child.signalCode } = {}) {
+		const hex = code === null ? "" : ` (0x${(code >>> 0).toString(16).toUpperCase().padStart(8, "0")})`;
+		return `Pi PID=${child.pid} exit=${code}${hex}, signal=${signal}\n${childError ?? stdinError ?? ""}\n${stderr}\n${stdoutTail.join("\n")}`;
+	}
+
+	async function closePi() {
+		child.stdin.end();
+		const timeout = () => delay(3_000, null, { ref: false });
+		let exit = await Promise.race([closed, timeout()]);
+		const forced = exit === null;
+		if (forced) {
+			if (running()) {
 				if (windows) execFileSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
 					cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 3_000,
 				});
 				else child.kill();
-				assert.ok(await Promise.race([closed.then(() => true), delay(3_000, false)]), `Pi PID ${child.pid} did not close`);
+			}
+			exit = await Promise.race([closed, timeout()]);
+		}
+		assert.ok(exit, `Pi did not close\n${diagnostics()}`);
+		assert.ok(!forced, `Pi missed its orderly shutdown deadline\n${diagnostics(exit)}`);
+		assert.deepEqual(exit, { code: 0, signal: null }, diagnostics(exit));
+		assert.ifError(childError);
+		assert.ifError(stdinError);
+	}
+
+	async function drainMock() {
+		const serverClosed = once(server, "close");
+		server.close(); // Stop accepting requests and close idle connections without resetting active ones.
+		if (!await Promise.race([serverClosed.then(() => true), delay(3_000, false, { ref: false })])) {
+			server.closeAllConnections();
+			await serverClosed;
+			assert.fail(`Mock connections did not drain\n${diagnostics()}`);
+		}
+		// Pi calls process.exit on EOF. Give Windows time to retire client-side
+		// fetch handles after the mock sees its last socket close (libuv async.c:94).
+		if (windows && running()) await delay(1_000);
+	}
+
+	t.after(async () => {
+		try {
+			if (rpcReady && running()) {
+				const status = events.findLast((event) => event.method === "setStatus" && event.statusKey === "loop-to-done");
+				if (status?.statusText === "● 自动续跑：已开启") await prompt("/stop-loop-to-done", "followUp");
+				await rpc("abort"); // Wait for an idle main session before closing its transport.
+			}
+		} finally {
+			try {
+				await drainMock();
+			} finally {
+				try {
+					await closePi();
+				} finally {
+					await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
+				}
 			}
 		}
-		await rm(cwd, { recursive: true, force: true, maxRetries: 5 });
 	});
 
 	async function waitFor(predicate, label) {
 		for (let end = Date.now() + 8_000; Date.now() < end; await delay(10)) {
-			if (spawnError) throw spawnError;
 			const result = predicate();
 			if (result) return result;
-			if (child.exitCode !== null) break;
+			if (!running() || childError || stdinError) break;
 		}
-		assert.fail(`No ${label}; Pi exit=${child.exitCode}\n${stderr}\n${JSON.stringify(events.slice(-8))}`);
+		assert.fail(`No ${label}\n${diagnostics()}`);
 	}
 
 	let nextId = 0;
@@ -128,6 +179,7 @@ async function fixture(t, answer, judge, options = {}) {
 	};
 	const commands = (await rpc("get_commands")).commands.map((command) => command.name);
 	assert.ok(commands.includes("loop-to-done") && commands.includes("stop-loop-to-done"));
+	rpcReady = true;
 	return { requests, seen, rpc, prompt, notify, settled, received, expectLoopStatus };
 }
 
