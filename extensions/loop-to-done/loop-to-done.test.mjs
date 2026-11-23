@@ -932,6 +932,9 @@ test('B8 completion binds each compound object to observed delivery and acceptan
     ['a verification clause for the same artifact shares real proof', '交付导出功能，验证导出功能。', [
       ['交付导出功能，验证导出功能。', '已交付导出功能。', '导出功能验收通过。', '导出功能'],
     ], true],
+    ['same-artifact verification cannot use proof for a different artifact with the same prefix', '交付导出功能，验证导出功能。', [
+      ['交付导出功能，验证导出功能。', '已交付导出审计日志。', '导出审计日志验收通过。', '导出'],
+    ]],
     ['a verification clause for another artifact cannot share proof', '交付导出功能，验证导出审计日志。', [
       ['交付导出功能，验证导出审计日志。', '已交付导出功能。', '导出功能验收通过。', '导出'],
     ]],

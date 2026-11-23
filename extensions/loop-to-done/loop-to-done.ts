@@ -433,17 +433,18 @@ function completionRequirements(text: string): (ProofSpan & { objects?: string[]
 }
 
 // An unsplit list or ambiguous comma cannot discharge two objects using
-// a shared token. A check attached to one deliverable can share its proof.
-function compoundRequirement(requirement: string, anchor: string) {
+// a shared token. A named verification clause may share exact object proof.
+function requirementBinding(requirement: string, anchor: string): { object?: string } | undefined {
   const parts = withoutSeparator(requirement).replace(additive, "").split(/(?:[,，、]\s*(?:(?:and\b|并(?:且)?)\s*)?|以及|或者|并且|另加|外加|连同|[和与及并]|\s+(?:and|or|as well as|along with|plus|&)\s+)/i);
-  if (parts.length === 1) return false;
-  if (parts.length !== 2) return true;
+  if (parts.length === 1) return {};
+  if (parts.length !== 2) return;
   const [first, second] = parts.map(p => p.trim());
-  if (sampleCheck.test(second)) return false;
-  if (!deliveryVerb.test(first) || !acceptanceVerb.test(second)) return true;
-  const object = objectText(first.replace(deliveryVerb, ""));
+  if (sampleCheck.test(second)) return {};
+  if (!deliveryVerb.test(first) || !acceptanceVerb.test(second)) return;
+  const delivered = objectText(first.replace(deliveryVerb, ""));
   const checked = objectText(second.replace(acceptanceVerb, ""));
-  return !related(anchor, checked) || (!!object && object !== checked);
+  if (!related(anchor, checked) || (delivered && delivered !== checked)) return;
+  return { object: delivered || undefined };
 }
 
 // A compound check must name the clause's object as the reported subject
@@ -789,10 +790,14 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const replacementPrefix = replacement && requirement.id === goal.id ? changeGoal?.[0].trimStart() : undefined;
       const activeRequirement = replacementPrefix && requirement.quote.startsWith(replacementPrefix)
         ? requirement.quote.slice(replacementPrefix.length).trimStart() : requirement.quote;
-      if (!related(anchor, activeRequirement, delivery.quote) || compoundRequirement(activeRequirement, anchor)) return verify;
-      const { object, objects } = requirements.get(key(requirement))!;
-      if (objects && (!object || objects.filter(s => s === object).length !== 1
-        || !provesObject(delivery.quote, object, objects, true) || !provesObject(validation.quote, object, objects, false))) return verify;
+      if (!related(anchor, activeRequirement, delivery.quote)) return verify;
+      const binding = requirementBinding(activeRequirement, anchor);
+      if (!binding) return verify;
+      const requirementSpan = requirements.get(key(requirement))!;
+      const object = requirementSpan.object ?? binding.object;
+      const siblings = requirementSpan.objects ?? [];
+      if ((requirementSpan.objects && (!object || siblings.filter(s => s === object).length !== 1))
+        || (object && (!provesObject(delivery.quote, object, siblings, true) || !provesObject(validation.quote, object, siblings, false)))) return verify;
       const validationRow = row(validation.id, "assistant")!;
       const contextual = !related(anchor, validation.quote);
       if (contextual && !adjacentValidation(validationRow, delivery, validation, anchor, requirement.quote)) return verify;
