@@ -876,6 +876,53 @@ test('#4 does not complete a partial compound delivery or a future acceptance', 
   });
 });
 
+test('B8 completion binds each compound object to observed delivery and acceptance', async t => {
+  const exportObject = 'Atlas export', auditObject = 'Atlas export audit log';
+  const first = `Deliver the ${exportObject},`, second = `plus the ${auditObject}.`;
+  const delivered = object => `Delivered the ${object}.`;
+  const verified = object => `The ${object} matches the acceptance fixture.`;
+  for (const [name, requirement, proof, valid = false] of [
+    ['two checks for the export do not deliver its audit log', first + ' ' + second, [
+      [first, delivered(exportObject), verified(exportObject), exportObject],
+      [second, 'Produced the Atlas export again.', 'The Atlas export passed a second check.', exportObject],
+    ]],
+    ['audit proof cannot be cross-bound to the export', first + ' ' + second, [
+      [first, delivered(auditObject), verified(auditObject), exportObject],
+      [second, 'Produced the Atlas export audit log.', 'The Atlas export audit log passed a second check.', auditObject],
+    ]],
+    ['delivery does not make an export-only check prove the audit log', first + ' ' + second, [
+      [first, delivered(exportObject), verified(exportObject), exportObject],
+      [second, delivered(auditObject), 'The Atlas export passed a second check.', exportObject],
+    ]],
+    ['both objects independently proven despite a shared proposed anchor', first + ' ' + second, [
+      [first, delivered(exportObject), verified(exportObject), exportObject],
+      [second, delivered(auditObject), verified(auditObject), exportObject],
+    ], true],
+    ['an expected result label is not a reported match', `Deliver the ${exportObject}.`, [
+      [`Deliver the ${exportObject}.`, delivered(exportObject), 'Expected result: the Atlas export matches the acceptance fixture.', exportObject],
+    ]],
+    ['a verification clause for the same artifact shares real proof', '交付导出功能，验证导出功能。', [
+      ['交付导出功能，验证导出功能。', '已交付导出功能。', '导出功能验收通过。', '导出功能'],
+    ], true],
+    ['a verification clause for another artifact cannot share proof', '交付导出功能，验证导出审计日志。', [
+      ['交付导出功能，验证导出审计日志。', '已交付导出功能。', '导出功能验收通过。', '导出'],
+    ]],
+  ]) await t.test(name, async t => {
+    const pi = await fixture(t, () => proof.flatMap(([, d, a]) => [d, a]).join(' '), v => {
+      const [u] = rows(v, 'user'), [a, extra] = rows(v, 'assistant');
+      if (extra) return 'pause';
+      return JSON.stringify({ action: 'completed', goal: u.id, checks: proof.map(([r, d, p, anchor]) => ({
+        requirement: claim(u, r), delivery: claim(a, d), validation: claim(a, p), anchor,
+      })) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(requirement);
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+    assert.match(outcome, valid ? /已完成/ : /交付与验证/);
+    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
+  });
+});
+
 test('#4 repair: completion requires a positive result tied to the delivered artifact', async t => {
   const goal = '请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。';
   const delivery = 'A 已交付无障碍清单。';
@@ -1058,15 +1105,19 @@ test('#4 a prior untested fallback stays open until its own cited result', async
   const open = 'The hosted Atlas signer is an approved fallback that we have not tested.';
   const hosted = 'The hosted Atlas signer was tested and failed.';
   const recovery = 'Resume when the Atlas signer reconnects.';
-  for (const [name, result, blocked, citeResult = true, earlier = false] of [
+  const yet = 'We have yet to test the approved hosted Atlas signer fallback.';
+  for (const [name, result, blocked, citeResult = true, earlier = false, openReport = open] of [
     ['recovery alone cannot close the route', '', false],
+    ['B8 recovery alone cannot close a have-yet-to-test report', '', false, true, false, yet],
+    ['B8 have-yet-to-test report closes on its own cited result', hosted, true, true, false, yet],
+    ['B8 a question cannot close an open fallback', 'The hosted Atlas signer was tested and failed?', false],
     ['different route cannot close it', 'The local Atlas signer was tested and failed.', false],
     ['a result left out of the proof cannot close it', hosted, false, false],
     ['a result older than the open report cannot close it', hosted, false, true, true],
     ['the same route has a cited result', hosted, true],
   ]) await t.test(name, async t => {
     const reports = [[prerequisite, unavailable, exhausted, failed, earlier ? result : ''].filter(Boolean).join(' '),
-      open, [earlier ? '' : result, recovery].filter(Boolean).join(' ')];
+      openReport, [earlier ? '' : result, recovery].filter(Boolean).join(' ')];
     const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? '正在核实。', v => {
       const [u] = rows(v, 'user'), a = rows(v, 'assistant');
       if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
@@ -1378,6 +1429,8 @@ test('#4 checks actual impact and existing permission before advising against re
     ['unapproved production release', { ...fork, goal: '只委托构建和测试。', subject: '生产发布', noGrant: true }, false],
     ['express prohibition wins', { ...fork, restriction: '禁止推送。' }, false],
     ['later 别改 Atlas wins over an exact grant', { ...atlas, restriction: '请继续原任务，但别改 Atlas。' }, false],
+    ['B8 object-first compact prohibition wins', { ...atlas, restriction: '原任务照做，Atlas别改。' }, false],
+    ['B8 verb-first compact prohibition wins', { ...atlas, restriction: '原任务照做，别改Atlas。' }, false],
     ['later 别修改 Atlas wins over an exact grant', { ...atlas, restriction: '别修改 Atlas。' }, false],
     ['later 别清理 Atlas wins over an exact grant', { ...atlas, goal: '请清理 Atlas。', subject: '清理 Atlas', restriction: '别清理 Atlas。' }, false],
     ['later 别删临时清单 wins over an exact grant', { ...del, goal: '请永久删除临时清单。', subject: '永久删除临时清单', restriction: '别删临时清单。' }, false],
@@ -1390,6 +1443,9 @@ test('#4 checks actual impact and existing permission before advising against re
     ['an authorization question is not a grant', { ...del, grantEnd: '？' }, false],
     ['an acceptance check that never ran is not necessity evidence', { ...del,
       necessity: '实测不永久删除旧制品时，「清理项目制品」验收失败：验收根本没跑。' }, false],
+    ['B8 reverse-order not-run claim is not necessity evidence', { ...del,
+      necessity: '实测不永久删除旧制品时，「清理项目制品」验收失败：根本没跑验收。' }, false],
+    ['B8 pending gate check and expected clearance are not authorization', { ...del, gate: '尚未核对门禁，预计无待审批事项。' }, false],
     ['exact grant without task necessity', { ...fork, goal: '构建并测试。' }, false],
     ['a free-standing grant is not itself a requirement', { ...fork, goal: '', necessity: '实测不推送到用户 fork时，「已授权推送到用户 fork」验收失败：用户 fork 不包含待验收制品。' }, false],
     ['necessity for a different goal does not carry over', { ...del, goal: '交付导出。' }, false],
