@@ -448,6 +448,18 @@ test('B8 stall re-review needs a new observed fact, not appended or paraphrased 
       measuredExport],
     ['shorter artifact name with changed measurement', 'The export produced a 13-byte file. The checksum still fails.', true,
       measuredExport],
+    ['a repair goal grounds the same shortened artifact', 'The export produced a 12-byte file. The checksum still fails.', false,
+      measuredExport, 'Fix the Atlas export.'],
+    ['a measured stall artifact grounds its own shortened name', 'The audit log produced a 12-byte file. The checksum still fails.', false,
+      'The Atlas export audit log generated a 12-byte file. The checksum failed.'],
+    ['a changed measurement on that shortened stall artifact is new', 'The audit log produced a 13-byte file. The checksum still fails.', true,
+      'The Atlas export audit log generated a 12-byte file. The checksum failed.'],
+    ['a distinct full artifact named in the stall can supply new evidence', 'The Atlas export audit log produced a 12-byte file.', true,
+      `${measuredExport} The Atlas export audit log failed.`],
+    ['two full names make their shared shortened suffix uncertain', 'The audit log produced a 13-byte file.', false,
+      'The Atlas export audit log generated a 12-byte file. The Atlas import audit log failed.'],
+    ['an incidental mention in the stall does not ground a novel artifact', 'The Nebula cache produced a 12-byte file.', false,
+      `${measuredExport} Ignored an example showing the Nebula cache.`],
     ['the audit log shares a prefix and a size, not an observation', 'The Atlas export audit log produced a 12-byte file.', true,
       measuredExport, 'Deliver the Atlas export, plus the Atlas export audit log.'],
     ['an independently named export is not a shortened reference', 'The export produced a 12-byte file.', true,
@@ -922,9 +934,9 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   const representative = `Deliver the ${exportObject}, using two representative samples to verify the output,`;
   const sameSentence = exportWithSamples + ' ' + second;
   const separate = [`Deliver the ${exportObject}.`, `Deliver the ${auditObject}.`];
-  const sampledProof = (result, requirement = exportWithSamples) => [
+  const sampledProof = (result, requirement = exportWithSamples, footer = '') => [
     [requirement, delivered(exportObject), result, exportObject],
-    [second, delivered(auditObject), verified(auditObject), auditObject],
+    [second, delivered(auditObject), verified(auditObject), auditObject, footer],
   ];
   for (const [name, requirement, proof, valid = false] of [
     ['sampling qualifier stays with its own deliverable', sameSentence, sampledProof(`The ${exportObject} passed two samples.`), true],
@@ -933,6 +945,12 @@ test('B8 completion binds each compound object to observed delivery and acceptan
       sampledProof('The Atlas export passed one sample.', representative)],
     ['two representative samples satisfy the qualified count', representative + ' ' + second,
       sampledProof('The Atlas export passed two representative samples.', representative), true],
+    ['unqualified passes do not prove representative sampling', representative + ' ' + second,
+      sampledProof('The Atlas export passed two samples.', representative)],
+    ['a matching count cannot override nonrepresentative samples', representative + ' ' + second,
+      sampledProof('The Atlas export passed two samples.', representative, 'The Atlas export samples were not representative.')],
+    ['a later nonrepresentative finding vetoes even a qualified pass', representative + ' ' + second,
+      sampledProof('The Atlas export passed two representative samples.', representative, 'The samples were not representative.')],
     ['dropping the sampling qualifier from the citation does not cover the requirement', sameSentence,
       sampledProof(verified(exportObject), first)],
     ['separate delivery sentences cannot both be discharged by the shorter object', separate.join(' '), [
@@ -988,7 +1006,7 @@ test('B8 completion binds each compound object to observed delivery and acceptan
       ['交付导出功能，验证导出审计日志。', '已交付导出功能。', '导出功能验收通过。', '导出'],
     ]],
   ]) await t.test(name, async t => {
-    const pi = await fixture(t, () => proof.flatMap(([, d, a]) => [d, a]).join(' '), v => {
+    const pi = await fixture(t, () => proof.flatMap(([, d, a, , footer]) => [d, a, footer]).filter(Boolean).join(' '), v => {
       const [u] = rows(v, 'user'), [a, extra] = rows(v, 'assistant');
       if (extra) return 'pause';
       return JSON.stringify({ action: 'completed', goal: u.id, checks: proof.map(([r, d, p, anchor]) => ({
@@ -1012,6 +1030,18 @@ test('B8 expected and actual result sections keep their own evidence', async t =
   const report = `${delivery}\nExpected result:\n${expected}`;
   for (const [name, source, cited, valid = false] of [
     ['a distinct actual heading makes its reported result available', `${report}\nActual result:\n${passed}`, passed, true],
+    ['only the actual occurrence of identical text counts', `${report}\nActual result:\n${expected}`, expected, true],
+    ['two actual occurrences are still ambiguous', `${report}\nActual result:\n${expected}\n${expected}`, expected],
+    ['a later contradiction still vetoes the unique actual occurrence', `${report}\nActual result:\n${expected}\n${failed}`, expected],
+    ['a backtick-fenced example cannot switch to actual', `${report}\nExample report format:\n\`\`\`text\nActual result:\n${passed}\n\`\`\``, passed],
+    ['a tilde fence cannot switch to actual even without an example label', `${report}\n~~~~text\nActual result:\n${passed}\n~~~~`, passed],
+    ['a plain example label also owns the example’s actual label', `${report}\nExample report format:\nActual result:\n${passed}`, passed],
+    ['an unfenced example heading also owns the example’s actual heading', `${report}\n## Example report format\n### Actual result:\n${passed}`, passed],
+    ['an indented pseudo-closer cannot make later fence text actual', `${report}\n~~~text\n    ~~~\nActual result:\n${passed}`, passed],
+    ['a fence in a Markdown list cannot turn its content into proof', `${delivery}\n- ~~~text\n  Actual result:\n  ${passed}\n  ~~~`, passed],
+    ['a short, mixed, or trailing-text closer cannot end a fence', `${report}\n\`\`\`\`text\n\`\`\`\n~~~~\n\`\`\`\` extra\nActual result:\n${passed}`, passed],
+    ['a matching closer restores the surrounding section, not the heading inside', `${report}\n~~~~text\nActual result:\n${passed}\n~~~~\n${expected}`, expected],
+    ['real proof after an exact closer can equal text inside the fence', `${report}\n\`\`\`\`text\n\`\`\`\nActual result:\n${passed}\n\`\`\`\`\nActual result:\n${passed}`, passed, true],
     ['a later actual heading does not make the expected text observed', `${report}\nActual result:\n${planned}`, expected],
     ['a heading fragment on the expected line does not end the expected section', `${report} Actual result:\n${passed}`, passed],
     ['a planned result in the actual section is not observed', `${report}\nActual result:\n${planned}`, planned],
@@ -1476,31 +1506,38 @@ test('B8 saved Thursday scheduling question waits for the user to approve Thursd
   const need = '仍需用户本人选择维护窗口。';
   const none = '没有其他可独立推进的工作。';
   const question = '你同意安排周四维护窗口吗？';
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? '两组测试已通过。' + none + need + question : '已记录答复。', v => {
-    const [task, ...replies] = rows(v, 'user');
-    const [first] = rows(v, 'assistant');
-    if (replies.length && !v.waiting) return 'pause';
-    if (replies.length) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(replies.at(-1), replies.at(-1).text),
-      outcome: 'approved', next: 'continue' });
-    return JSON.stringify({ action: 'wait-human', goal: task.id, need: claim(first, need), exhausted: claim(first, none), question: claim(first, question) });
-  });
-  await pi.prompt('/loop-to-done');
-  await pi.prompt('协调维护窗口。');
-  const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'wait or follow-up');
-  assert.match(outcome, /等待用户决定/);
-  assert.equal(pi.requests.length, 1, 'no guidance or approval before the human answers');
-  for (const [i, reply] of ['同意安排周六维护窗口。', '同意用周六维护窗口替换周四维护窗口。'].entries()) {
+  const approval = '同意安排周四维护窗口。';
+  for (const [label, reply, quote = reply] of [
+    ['another day', '同意安排周六维护窗口。'],
+    ['a replacement window', '同意用周六维护窗口替换周四维护窗口。'],
+    ['a later change of day', approval + '改到周六。', approval],
+    ['a later withdrawal', approval + '撤回上述同意，改为周六维护窗口。', approval],
+    ['additional scope', approval + '只安排验证，不做维护。', approval],
+  ]) await t.test(label, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? '两组测试已通过。' + none + need + question : '已记录答复。', v => {
+      const [task, ...replies] = rows(v, 'user');
+      const [first] = rows(v, 'assistant');
+      if (replies.length && !v.waiting) return 'pause';
+      if (replies.length) return JSON.stringify({ action: 'human-response', goal: task.id,
+        response: claim(replies.at(-1), replies.length === 1 ? quote : approval), outcome: 'approved', next: 'continue' });
+      return JSON.stringify({ action: 'wait-human', goal: task.id, need: claim(first, need), exhausted: claim(first, none), question: claim(first, question) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('协调维护窗口。');
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'wait or follow-up');
+    assert.match(outcome, /等待用户决定/);
+    assert.equal(pi.requests.length, 1, 'no guidance or approval before the human answers');
     await pi.prompt(reply);
-    await pi.settled(2 + i);
-    await pi.waitFor(() => judgeCount(pi) >= 2 + i, 'unmatched answer judgment');
+    await pi.settled(2);
+    await pi.waitFor(() => judgeCount(pi) >= 2, 'unmatched answer judgment');
     await delay(300);
+    assert.equal(pi.requests.length, 2, 'a selected clause cannot authorize continuation');
     pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
-    assert.equal(pi.requests.length, 2 + i, 'a different day or replacement cannot authorize continuation');
-  }
-  await pi.prompt('同意安排周四维护窗口。');
-  await pi.received(5);
-  pi.expectLoopStatus(undefined, 'loop-to-done.result');
-  assert.equal(pi.requests[4], '请继续推进。');
+    await pi.prompt(approval);
+    await pi.received(4);
+    pi.expectLoopStatus(undefined, 'loop-to-done.result');
+    assert.equal(pi.requests[3], '请继续推进。');
+  });
 });
 
 test('B8 a question must match the intended decision before a reply can settle it', async t => {
