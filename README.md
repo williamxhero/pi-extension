@@ -4,7 +4,7 @@
 
 | 扩展 | 用途 |
 | --- | --- |
-| [loop-to-done](extensions/loop-to-done/README.md) | 通过 CPA 监督当前 Pi 会话，按任务进展继续执行，或在完成、硬阻塞时停止。 |
+| [loop-to-done](extensions/loop-to-done/README.md) | 按用户目标引导当前 Pi 会话：进展正常则续跑，绕路时核实必要性、收范围或拉回目标，技术步骤由主会话决定。 |
 
 快速试用：在仓库根目录运行 `pi -e ./extensions/loop-to-done/loop-to-done.ts`。首次使用请先阅读扩展说明中的模型配置与数据发送范围。
 
