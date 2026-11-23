@@ -1200,6 +1200,50 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
   });
 });
 
+test('B8 same-reply sampling findings follow observed result order', async t => {
+  const sampling = 'Deliver the repeat check, using two representative samples to verify the output';
+  const sibling = 'plus the repeat check audit log.';
+  const delivery = 'Delivered the repeat check.';
+  const passed = 'The repeat check passed two representative samples on a fresh run.';
+  const finding = 'The repeat check audit log samples were not representative.';
+  const failed = `## Expected result\nBoth samples are representative.\n\n## Actual result (repeat check): ${finding}`;
+  const actual = `## Actual result\n${passed}`;
+  const siblingDelivery = 'Delivered the repeat check audit log.';
+  const siblingPassed = 'The repeat check audit log matches the acceptance fixture.';
+  const auditSamplePass = 'The repeat check audit log passed two representative samples on a fresh run.';
+  for (const [name, source, valid = false, validation = passed, compound = true] of [
+    ['an earlier finding does not veto the explicit fresh result', `${failed}\n\n${actual}`, true],
+    ['the same finding after the fresh result vetoes it', `${actual}\n\n${failed}`],
+    ['a later finding scoped to the exact sibling does not veto the fresh result',
+      `${actual}\n\n${failed.replace('(repeat check)', '(first check)')}`, true],
+    ['a selected clause cannot discard a finding in its own evidence sentence',
+      `## Actual result\n${finding.slice(0, -1)}, ${passed}`],
+    ['a later result without the required artifact is not proof',
+      `${failed}\n\n## Actual result\nPassed two representative samples on a fresh run.`, false, 'Passed two representative samples on a fresh run.'],
+    ['a later expected result is not proof', `${failed}\n\n## Expected result\n${passed}`],
+    ['a later pass sharing only the required name prefix cannot supersede its failure',
+      `## Actual result\nThe repeat check samples were not representative.\n${auditSamplePass}`, false, auditSamplePass, false],
+  ]) await t.test(name, async t => {
+    const requirement = sampling + (compound ? ',' : '.');
+    const reports = [`${delivery}\n\n${source}`, ...(compound ? [`${siblingDelivery} ${siblingPassed}`] : [])];
+    const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking.', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > reports.length) return 'pause';
+      const checks = [{ requirement: claim(u, requirement), delivery: claim(a[0], delivery), validation: claim(a[0], validation), anchor: 'repeat check' }];
+      if (compound) checks.push({ requirement: claim(u, sibling), delivery: claim(a[1], siblingDelivery),
+        validation: claim(a[1], siblingPassed), anchor: 'repeat check audit log' });
+      return JSON.stringify({ action: 'completed', goal: u.id, checks });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(requirement + (compound ? ' ' + sibling : ''));
+    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+    assert.match(outcome, valid ? /已完成/ : /交付与验证/);
+    const terminal = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status));
+    assert.deepEqual(terminal.map(e => e.data.status), valid ? ['completed'] : []);
+  });
+});
+
 test('B8 expected and actual result sections keep their own evidence', async t => {
   const delivery = 'Delivered the Atlas export.';
   const expected = 'The Atlas export matches the acceptance fixture.';

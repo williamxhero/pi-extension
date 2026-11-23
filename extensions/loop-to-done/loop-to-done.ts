@@ -1135,9 +1135,12 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
           const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
           const namesObject = !!binding.object && subjects.has(binding.object);
           if (exclusive && binding.object && !namesObject) return false;
-          // Contextual acceptance depends on the whole report; conflicting
-          // representativeness in that report cannot establish sample quality.
-          if (representative && nonrepresentative.test(quote)) return true;
+          if (representative && nonrepresentative.test(quote)) {
+            // In the cited row, only a separate, later observed pass bound
+            // to the exact artifact can supersede a sample-quality finding.
+            return !sameRow || contextual || span.end > validation.start
+              || !binding.object || !provesObject(validation.quote, binding.object, siblings, false);
+          }
           if (sameRow && contextual) return true;
           if (sameRow && start < validation.end) return false;
           const context = peer?.quote ?? quote;
