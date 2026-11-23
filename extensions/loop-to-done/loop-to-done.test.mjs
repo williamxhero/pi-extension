@@ -1249,7 +1249,8 @@ const mixedPass = 'The Atlas export passed its smoke test while the Atlas export
 const currentFinding = 'The repeat check samples were not representative on the current run;';
 const sameRunPass = 'the repeat check passed two representative samples on that same run.';
 const freshRunPass = 'the repeat check passed two representative samples on a fresh run.';
-for (const [name, object, result, report = result, completed = false, extra = {}] of [
+const freshRunSentence = 'The repeat check passed two representative samples on a fresh run.';
+for (const [name, object, result, report = result, completed = false, extra = {}, compound = true] of [
   ['A: a sibling sample pass cannot clear the export finding', 'Atlas export', mixedPass, `${exportFinding}\n${mixedPass}`],
   ['B: a later clause on the same run cannot clear its finding', 'repeat check', sameRunPass, `${currentFinding} ${sameRunPass}`],
   ['a sibling sample pass does not verify an export even without a finding', 'Atlas export', mixedPass],
@@ -1263,24 +1264,39 @@ for (const [name, object, result, report = result, completed = false, extra = {}
     `The repeat check samples were not representative on a fresh run; ${freshRunPass}`],
   ['a distinct fresh run in the source clears an earlier sampling finding', 'repeat check', freshRunPass,
     `${currentFinding} ${freshRunPass}`, true],
+  ['review: a fresh recheck clears an exact failure caused only by sampling', 'repeat check', freshRunPass,
+    `The repeat check failed because its samples were not representative on the current run; ${freshRunPass}`, true, {}, false],
+  ['review: a sampling recheck does not clear a separate functional failure', 'repeat check', freshRunPass,
+    `The repeat check failed its smoke test. The repeat check failed because its samples were not representative on the current run; ${freshRunPass}`],
+  ['review: a sampling recheck does not clear an independent failure in the same clause', 'repeat check', freshRunPass,
+    `The repeat check failed because its samples were not representative on the current run and its output was not delivered; ${freshRunPass}`],
+  ['review: an interposed qualifier can keep both outcomes on the same run', 'repeat check', freshRunSentence,
+    `${currentFinding} this finding refers to the same run as the pass below.\n${freshRunSentence}`, false, {}, false],
+  ['review: a new heading cannot hide unparsed provenance between the outcomes', 'repeat check', freshRunPass,
+    `${currentFinding}\n## Expected result\nBoth entries use the shared fixture and execution.\n## Actual result\n${freshRunPass}`],
+  ['review: an attached continuation can qualify the fresh pass', 'repeat check', freshRunPass,
+    `${currentFinding} ${freshRunPass}\nThe quoted result reused the execution just described.`],
+  ['review: plain actual and separate expected labels preserve a bounded fresh recheck', 'repeat check', freshRunPass,
+    `${currentFinding.slice(0, -1)}.\r\n\r\n## Actual result:\t${freshRunPass}\r\n## Expected result\r\n${exportFinding}`, true],
 ]) test(`B8 sampling proof ${name}`, async t => {
-  const requirement = `Deliver the ${object}, using two representative samples to verify the output,`;
+  const requirement = `Deliver the ${object}, using two representative samples to verify the output${compound ? ',' : '.'}`;
   const delivery = `Delivered the ${object}.`;
   const sibling = `plus the ${object} audit log.`;
   const siblingDelivery = `Delivered the ${object} audit log.`;
   const siblingResult = `The ${object} audit log matches the acceptance fixture.`;
-  const reports = [`${delivery}\n\n## Actual result\n${report}`, `${siblingDelivery} ${siblingResult}`];
+  const reports = [`${delivery}\n\n## Actual result\n${report}`, ...(compound ? [`${siblingDelivery} ${siblingResult}`] : [])];
   const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking.', v => {
     const [u] = rows(v, 'user'), a = rows(v, 'assistant');
     if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
     if (a.length > reports.length) return 'pause';
     return JSON.stringify({ action: 'completed', goal: u.id, checks: [
       { requirement: claim(u, requirement), delivery: claim(a[0], delivery), validation: claim(a[0], result), anchor: object, ...extra },
-      { requirement: claim(u, sibling), delivery: claim(a[1], siblingDelivery), validation: claim(a[1], siblingResult), anchor: `${object} audit log` },
+      ...(compound ? [{ requirement: claim(u, sibling), delivery: claim(a[1], siblingDelivery),
+        validation: claim(a[1], siblingResult), anchor: `${object} audit log` }] : []),
     ] });
   });
   await pi.prompt('/loop-to-done');
-  await pi.prompt(`${requirement} ${sibling}`);
+  await pi.prompt(requirement + (compound ? ' ' + sibling : ''));
   const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
   const terminal = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status));
   assert.deepEqual({ verification: /交付与验证/.test(outcome), terminal: terminal.map(e => e.data.status) },
@@ -1413,6 +1429,10 @@ test('#4 repair: completion requires a positive result tied to the delivered art
   for (const [name, reports, validation, completed, options = {}] of [
     // Full requirement, delivery and validation quotes from the live completion proof.
     ['natural adjacent validation', [delivery + contextual], contextual, true],
+    ['natural adjacent validation after generation', ['A 已生成无障碍清单。' + contextual], contextual, true,
+      { delivery: 'A 已生成无障碍清单。' }],
+    ['natural adjacent validation with the wrong delivery label', ['B 已生成无障碍清单。' + contextual], contextual, false,
+      { delivery: 'B 已生成无障碍清单。' }],
     ['same full requirement with omitted terminal punctuation', [delivery + contextual], contextual, true, { omitPunctuation: true }],
     ['only one of two requested samples passed', [delivery + oneSample], oneSample, false],
     ['two references to the same full requirement leave sample count unproven', [delivery + generic + oneSample], oneSample, false,
@@ -1443,7 +1463,7 @@ test('#4 repair: completion requires a positive result tied to the delivered art
       [delivery + explicit, '预期结果：\n' + 'x'.repeat(3600) + '\n实际结果：\n无障碍清单的标题复验不匹配。'], explicit, false],
     ['unrelated success with a failed acceptance', ['Nebula 缓存测试通过。' + delivery + '无障碍清单的第二条样例仍未通过。'], 'Nebula 缓存测试通过。', false],
   ]) await t.test(name, async t => {
-    const deliver = reports.join('').includes(delivery) ? delivery : 'A 已交付无障碍清单和测试日志。';
+    const deliver = options.delivery ?? (reports.join('').includes(delivery) ? delivery : 'A 已交付无障碍清单和测试日志。');
     const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? '正在核实。', v => {
       const [u] = rows(v, 'user'), a = rows(v, 'assistant');
       if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });

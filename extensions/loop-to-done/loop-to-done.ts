@@ -431,7 +431,8 @@ function stallFacts(text: string, context: string[], resolveArtifact: ReturnType
 const prospective = /计划|预计|预期(?:会|将|可)|有望|应当|待(?:验证|核验|验收)|将(?:会|要)?(?:验证|核验|验收|通过|匹配)|\b(?:will|would|should|must|might|could|to be|(?:plans?|scheduled|expects?|expected|anticipated|projected|supposed|likely|due) to|on track to)\b/i;
 const notRun = /(?:尚未|还未|仍未|未曾|未|(?:还|根本)?没(?:有)?|不曾)(?:实际|真正|开始)?(?:核对|核实|核查|检查|核验|验证|验收|测试|试过|尝试|运行|执行|进行|启动|跑|做)|\b(?:untested|unchecked|unverified|yet to (?:check|verify|test|try|run|be (?:checked|verified|tested|tried|run|performed|executed))|not (?:yet )?(?:been )?(?:checked|verified|tested|tried|run|performed|executed)|(?:never|did not|didn['’]t) (?:run|ran|check|test|try|perform|execute))\b/i;
 const questioned = (quote: string) => /[?？]$/.test(quote);
-const expectedTitle = /^(?:预期(?:结果|输出)|(?:expected|predicted) (?:results?|outputs?|outcomes?|behaviou?r))\s*$/i;
+const expectedResultTitle = /(?:预期(?:结果|输出)|(?:expected|predicted) (?:results?|outputs?|outcomes?|behaviou?r))/;
+const expectedTitle = new RegExp(`^${expectedResultTitle.source}\\s*$`, "i");
 const actualResultTitle = /(?:实际(?:结果|输出)|(?:actual|observed) (?:results?|outputs?|outcomes?|behaviou?r))/;
 const actualTitle = new RegExp(`^${actualResultTitle.source}\\s*$`, "i");
 const inlineActualLabel = new RegExp(String.raw`(?:^|[ \t。！？；])${actualResultTitle.source}[ \t]*[:：][ \t]*`, "i");
@@ -661,10 +662,13 @@ function requirementBinding(requirement: string, additiveItem: boolean): { objec
   if (checked && (!object || object === checked)) return { object, checked };
 }
 
-function deliveryObject(quote: string) {
-  const active = /^(?:已(?:经)?)?(?:交付|生成|实现|输出)(?:了)?\s*(.+)$|^(?:(?:i|we)\s+)?(?:delivered|implemented|generated|produced|created)\s+(.+)$/i.exec(quote);
-  const passive = /^(.+?)\s+(?:was|were|has been|have been) delivered$/i.exec(withoutSeparator(quote));
-  return objectText(active?.[1] ?? active?.[2] ?? passive?.[1] ?? "");
+function deliveryEvidence(quote: string) {
+  const assertion = withoutSeparator(quote);
+  const localized = /^(?:([\p{L}\p{N}_-]+)\s+(?=已))?(已(?:经)?)?(交付|生成|实现|输出|(?<=已)导出)(?:了)?\s*(.+)$/u.exec(assertion);
+  const active = /^(?:(?:i|we)\s+)?(?:delivered|implemented|generated|produced|created)\s+(.+)$/i.exec(assertion);
+  const passive = /^(.+?)\s+(?:was|were|has been|have been) delivered$/i.exec(assertion);
+  const object = objectText(localized?.[4] ?? active?.[1] ?? passive?.[1] ?? "");
+  if (object) return { object, label: localized?.[1]?.toLowerCase(), contextual: localized?.[2] === "已" && localized[3] !== "实现" };
 }
 
 // A compound check must name the clause's object as the reported subject,
@@ -689,17 +693,15 @@ function sampleCounts(quote: string) {
   });
 }
 
-function samplingArtifact(requirement: string, required: string | undefined, delivery: string) {
-  if (required && deliveryObject(delivery) === required) return required;
+function samplingArtifact(requirement: string, required: string | undefined, delivery: ReturnType<typeof deliveryEvidence>) {
+  if (!delivery) return;
+  if (!delivery.label) return delivery.object === required ? required : undefined;
   // Preserve the established localized form: “请在 Project 交付 A：导出 X” / “A 已交付 X”.
   // Both the label and the artifact must agree in the source, not just in anchor.
   const located = /^请?在\s+[\w-]+\s+(?=交付)/.exec(requirement);
   const name = required ?? (located && requirementBinding(requirement.slice(located[0].length), false)?.object);
   const labeled = name && /^([\w-]+)\s*[:：]\s*(.+)$/.exec(name);
-  const delivered = /^([\w-]+)\s+已交付\s*(.+)$/.exec(withoutSeparator(delivery));
-  if (!labeled || !delivered || delivered[1].toLowerCase() !== labeled[1]) return;
-  const artifact = objectText(delivered[2]);
-  if (artifact && objectText(labeled[2].replace(/^导出\s*/, "")) === artifact) return artifact;
+  if (labeled && delivery.label === labeled[1] && objectText(labeled[2].replace(/^导出\s*/, "")) === delivery.object) return delivery.object;
 }
 
 const comparisonMatch = String.raw`(?:标题|标签|字段|输出|内容)(?:(?:与|和|、)(?:标题|标签|字段|输出|内容))*(?:均|都)?(?:匹配预期|符合预期|与预期一致)`;
@@ -735,26 +737,51 @@ function samplingResult(span: ProofSpan, artifact: string, contextual: boolean) 
 const nonrepresentative = /(?:不具(?:有|备)?|没有|无|缺乏)代表性|\b(?:unrepresentative|non[- ]?representative|(?:not|never)\s+(?:(?:actually|fully|sufficiently|adequately|truly|all)\s+)*representative|no representative samples?|lack(?:ed|s)?\s+representativeness)\b/i;
 const completionRegression = /未完成|未实现|回归|regression/i;
 
-function supersedesSamplingFinding(pass: ProofSpan, finding: ReportSpan) {
-  if (finding.end > pass.start) return false;
-  // Require a bounded earlier finding, unqualified or on the current run.
-  // Unknown run wording in either the framing or assertion cannot be waived.
-  if (finding.peer && (finding.peer.start !== finding.start || finding.peer.end !== finding.end)) return false;
+const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
+const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not representative|${sampleQuality})`;
+const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
+const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(?: on the current run)?$`, "i");
+const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(?: on the current run)?$`, "i");
+const plainActualBoundary = new RegExp(String.raw`^[ \t\r\n]*\n {0,3}(?:(?:#{1,6}[ \t]+)?${actualResultTitle.source}[ \t]*[:：]|#{1,6}[ \t]+${actualResultTitle.source}(?:[ \t]+#+)?[ \t]*\r?\n)[ \t\r\n]*$`, "i");
+const reportWhitespace = /^[ \t\r\n]*$/;
+const separateExpectedReport = new RegExp(String.raw`^[ \t]*\r?\n(?:[ \t]*\r?\n)* {0,3}(?:(?:#{1,6}[ \t]+)?${expectedResultTitle.source}[ \t]*[:：][ \t]*|#{1,6}[ \t]+${expectedResultTitle.source}(?:[ \t]+#+)?[ \t]*)(?:\r?\n|$)`, "i");
+
+function supersedesSamplingFinding(source: string, pass: ProofSpan, finding: ReportSpan, artifact: string, siblings: string[]) {
+  if (finding.end > pass.start || !observed(finding.quote)) return false;
+  const lineStart = source.lastIndexOf("\n", finding.start - 1) + 1;
+  const prefix = source.slice(lineStart, finding.start);
+  const gap = source.slice(finding.end, pass.start);
+  // Check original text, not just the spans that survived report parsing.
+  // Only whitespace or an unqualified actual label can connect the outcomes.
+  if (!reportWhitespace.test(gap) && !plainActualBoundary.test(gap)) return false;
+  const tail = source.slice(pass.end);
+  // A line break is not enough to detach qualifying prose. A subsequent
+  // independently labeled non-actual report can be ignored, not a continuation.
+  if (!reportWhitespace.test(tail) && (!separateExpectedReport.test(tail) || actualSpans(tail, "contradiction").length)) return false;
+
   const assertion = withoutSeparator(finding.quote);
-  const quality = nonrepresentative.exec(assertion);
-  if (!quality || acceptanceFailure.test(assertion) || completionRegression.test(assertion)
-    || /\bruns?\b/i.test(assertion.slice(0, quality.index))) return false;
-  const tail = assertion.slice(quality.index + quality[0].length);
-  return !tail || sampleRun.exec(tail)?.[1].toLowerCase() === "the current run";
+  if (finding.peer) {
+    // The established peer-label case can implicate both exact names. Require
+    // a complete, quality-only payload and preserve both scopes in the check.
+    if (finding.peer.start !== finding.start || finding.peer.end !== finding.end || !/^ {0,3}#{1,6}[ \t]+$/.test(prefix)) return false;
+    const labeled = /^([^:：]+)[:：][ \t]*(.+)$/.exec(assertion);
+    const label = labeled && plainPeerLabel.exec(labeled[1])?.[1];
+    const payload = labeled && plainSamplingFinding.exec(labeled[2]);
+    return !!label && !!payload && label.toLowerCase() === artifact && siblings.includes(objectText(payload[1]));
+  }
+  if (!reportWhitespace.test(prefix) && !plainActualBoundary.test(`\n${prefix}`)) return false;
+  // In the causal form, “failed” can be waived only when the entire predicate
+  // describes sampling for this exact artifact, with no independent failure.
+  const failure = causalSamplingFailure.exec(assertion) ?? plainSamplingFinding.exec(assertion);
+  return !!failure && objectText(failure[1]) === artifact;
 }
 
-const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
 // Scope exemption is a full-assertion match, not a failure keyword at the
 // start of an open-ended predicate. Each allowed form keeps the known name
 // as its sole subject. Anything with an unparsed tail gets no exemption.
 const simpleSiblingFailure = [
   /^(?: failed(?: (?:the|its) (?:first|repeat|fixture|acceptance) (?:check|test))?| (?:did not|does not) (?:pass|match)(?: the (?:acceptance fixture|fixture check))?)$/,
-  new RegExp(String.raw`^(?:(?:['’]s)? samples? (?:was|were|is|are) (?:not representative|${sampleQuality})| used ${sampleQuality} samples?)$`),
+  new RegExp(`^${sampleQualityPredicate}$`),
   /^(?:的)?(?:(?:样例|样本|输出|验收|测试|验证|核验|校验|结果)(?:均|都|仍|已)*)?(?:失败|未通过|未验证|未交付|未完成|未实现|不匹配|与预期不一致|不具(?:有|备)?代表性|没有代表性|缺乏代表性)$/,
 ];
 
@@ -830,8 +857,7 @@ function adjacentValidation(source: Row, delivery: ProofCitation, validation: Pr
   const parts = proofSpans(source.text);
   const i = parts.findIndex(p => p.start === delivery.start && p.end === delivery.end);
   if (delivery.id !== validation.id || i < 0 || parts[i + 1]?.start !== validation.start || parts[i + 1].end !== validation.end) return false;
-  const deliveredObject = /^(?:[\p{L}\p{N}_-]+\s+)?(?:已交付|已生成|已导出|已输出)\s*([^。！？；;.!?]+)[。.]?$/u.exec(delivery.quote)?.[1];
-  if (deliveredObject !== anchor || /[、，,与和及]|\b(?:and|or)\b/i.test(anchor)) return false;
+  if (/[、，,与和及]|\b(?:and|or)\b/i.test(anchor)) return false;
   const comparison = new RegExp(String.raw`^对(?:含[^，。！？；;.!?:：\dA-Za-z]{1,16}的)?([一二两三四五六七八九十\d]+条样例)(?:做了|进行了)(?:对照|比对)[，,]${comparisonMatch}[。.]?$`).exec(validation.quote);
   return !!comparison && requirement.includes(comparison[1]);
 }
@@ -1151,13 +1177,16 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const { activeQuote, compound, binding } = requirements.get(key(requirement))!;
       if (!binding || !related(anchor, activeQuote, delivery.quote) || (binding.checked && !related(anchor, binding.checked))) return verify;
       const requested = sampleCounts(requirement.quote);
+      const reportedDelivery = deliveryEvidence(delivery.quote);
+      const artifact = requested.length ? samplingArtifact(activeQuote, binding.object, reportedDelivery) : undefined;
       const contextual = !related(anchor, validation.quote);
       const object = (compound || siblings.length > 1 || binding.checked) ? binding.object : undefined;
       if ((compound && (!object || siblings.filter(s => s === object).length !== 1))
-        || (object && (deliveryObject(delivery.quote) !== object
+        || (object && (reportedDelivery?.label || reportedDelivery?.object !== object
           || ((!requested.length || contextual) && !provesValidationObject(validation.quote, object, siblings))))) return verify;
-      if (contextual && !adjacentValidation(row(validation.id, "assistant")!, delivery, validation, anchor, requirement.quote)) return verify;
-      if (!/交付|实现|生成|导出为|已提供|产物|已输出|保持|未改动|delivered|implemented|created|generated|produced|artifact|unchanged/i.test(delivery.quote)
+      if (contextual && (!reportedDelivery?.contextual || artifact !== anchor
+        || !adjacentValidation(row(validation.id, "assistant")!, delivery, validation, anchor, requirement.quote))) return verify;
+      if ((!contextual && !/交付|实现|生成|导出为|已提供|产物|已输出|保持|未改动|delivered|implemented|created|generated|produced|artifact|unchanged/i.test(delivery.quote))
         || !/通过|一致|符合|匹配|返回|确认|\d+\s*\/\s*\d+|\b(?:passed|passes|matched|matches|verified|confirmed|(?:checks?|tests?|assertions?) pass|(?:outputs?|results?) match)\b/i.test(validation.quote)
         || acceptanceFailure.test(delivery.quote + " " + validation.quote)) return verify;
       const representative = requested.some(req => req.representative);
@@ -1167,7 +1196,6 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         .find(p => p.start <= ref.start && p.end >= ref.end && !contrary(p.quote));
       const assertion = observedProof(validation);
       if (!observedProof(delivery) || !assertion) return verify;
-      const artifact = requested.length ? samplingArtifact(activeQuote, binding.object, delivery.quote) : undefined;
       const sample = artifact && assertion.start === validation.start && assertion.end === validation.end
         ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
@@ -1193,7 +1221,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
           // “A fresh run” distinguishes the pass from an earlier finding, but
           // not from a finding that could be about that very fresh run.
           if (sameRow && sample) {
-            const superseded = qualityFinding && sample.freshRun && supersedesSamplingFinding(validation, span);
+            const superseded = qualityFinding && sample.freshRun && artifact
+              && supersedesSamplingFinding(r.text, validation, span, artifact, siblings);
             return (contextual || relevant) && !superseded;
           }
           return (sameRow && contextual) || ((!sameRow || start >= validation.end) && relevant);
