@@ -951,6 +951,23 @@ test('B8 completion binds each compound object to observed delivery and acceptan
       sampledProof('The Atlas export passed two samples.', representative, 'The Atlas export samples were not representative.')],
     ['a later nonrepresentative finding vetoes even a qualified pass', representative + ' ' + second,
       sampledProof('The Atlas export passed two representative samples.', representative, 'The samples were not representative.')],
+    ['a fenced sample report cannot veto an actual qualified pass', representative + ' ' + second,
+      sampledProof('The Atlas export passed two representative samples.', representative,
+        '\nExample report format:\n```text\nThe Atlas export samples were not representative.\n```'), true],
+    ['a nonrepresentative finding for the exact audit log is not about the export', representative + ' ' + second,
+      sampledProof('The Atlas export passed two representative samples.', representative,
+        'The Atlas export audit log samples were not representative.'), true],
+    ['an actual nonrepresentative finding for the export vetoes its qualified pass', representative + ' ' + second,
+      sampledProof('The Atlas export passed two representative samples.', representative,
+        'The Atlas export samples were not representative.')],
+    ['an old audit log failure after the export pass does not veto either proven item', first + ' ' + second, [
+      [first, delivered(exportObject), verified(exportObject), exportObject, 'The Atlas export audit log failed the first check.'],
+      [second, delivered(auditObject), verified(auditObject), auditObject],
+    ], true],
+    ['the same audit log failure after its own pass vetoes completion', first + ' ' + second, [
+      [first, delivered(exportObject), verified(exportObject), exportObject],
+      [second, delivered(auditObject), verified(auditObject), auditObject, 'The Atlas export audit log failed the repeat check.'],
+    ]],
     ['dropping the sampling qualifier from the citation does not cover the requirement', sameSentence,
       sampledProof(verified(exportObject), first)],
     ['separate delivery sentences cannot both be discharged by the shorter object', separate.join(' '), [
@@ -1037,15 +1054,22 @@ test('B8 expected and actual result sections keep their own evidence', async t =
     ['a tilde fence cannot switch to actual even without an example label', `${report}\n~~~~text\nActual result:\n${passed}\n~~~~`, passed],
     ['a plain example label also owns the example’s actual label', `${report}\nExample report format:\nActual result:\n${passed}`, passed],
     ['an unfenced example heading also owns the example’s actual heading', `${report}\n## Example report format\n### Actual result:\n${passed}`, passed],
-    ['an indented pseudo-closer cannot make later fence text actual', `${report}\n~~~text\n    ~~~\nActual result:\n${passed}`, passed],
-    ['a fence in a Markdown list cannot turn its content into proof', `${delivery}\n- ~~~text\n  Actual result:\n  ${passed}\n  ~~~`, passed],
-    ['a short, mixed, or trailing-text closer cannot end a fence', `${report}\n\`\`\`\`text\n\`\`\`\n~~~~\n\`\`\`\` extra\nActual result:\n${passed}`, passed],
-    ['a matching closer restores the surrounding section, not the heading inside', `${report}\n~~~~text\nActual result:\n${passed}\n~~~~\n${expected}`, expected],
+    ['an indented longer delimiter cannot close a plain fence', `${report}\n~~~text\n    ~~~~\nActual result:\n${passed}`, passed],
+    ['a longer bare delimiter cannot prove closure of a list fence', `${delivery}\n- ~~~text\n  ~~~~\n  Actual result:\n  ${passed}`, passed],
+    ...['~~~', '~~~`~', '````', '~~~~ extra'].map(marker =>
+      [`invalid closer ${marker} cannot end a tilde fence`, `${report}\n~~~~text\n${marker}\nActual result:\n${passed}`, passed]),
+    ['a longer closer restores the surrounding section, not the heading inside', `${report}\n~~~text\nActual result:\n${passed}\n~~~~\n${expected}`, expected],
     ['real proof after an exact closer can equal text inside the fence', `${report}\n\`\`\`\`text\n\`\`\`\nActual result:\n${passed}\n\`\`\`\`\nActual result:\n${passed}`, passed, true],
+    ['real proof after a longer tilde closer can equal text inside the fence', `${report}\n~~~text\nActual result:\n${passed}\n  ~~~~ \t\nActual result:\n${passed}`, passed, true],
     ['a later actual heading does not make the expected text observed', `${report}\nActual result:\n${planned}`, expected],
     ['a heading fragment on the expected line does not end the expected section', `${report} Actual result:\n${passed}`, passed],
     ['a planned result in the actual section is not observed', `${report}\nActual result:\n${planned}`, planned],
     ['a later actual failure contradicts the selected pass', `${report}\nActual result:\n${passed}\n${failed}`, passed],
+    ['a later expected failure does not contradict the actual pass', `${report}\nActual result:\n${passed}\nExpected result:\n${failed}`, passed, true],
+    ['a standalone example failure does not contradict the actual pass', `${report}\nActual result:\n${passed}\nExample report format:\n${failed}`, passed, true],
+    ['an inline label after the pass does not start an expected section', `${report}\nActual result:\n${passed} Expected result:\n${failed}`, passed],
+    ['an inline delimiter after the pass does not open a fence', `${report}\nActual result:\n${passed} ~~~text\n${failed}\n~~~`, passed],
+    ['an earlier actual failure is superseded by a later explicit pass', `${report}\nActual result:\n${failed}\n${passed}`, passed, true],
     ['a truncated actual report cannot hide a late contradiction', `${report}\nActual result:\n${passed}\n${' '.repeat(3600)}${failed}`, passed],
   ]) await t.test(name, async t => {
     const pi = await fixture(t, (_prompt, i) => i === 1 ? source : 'Checking.', v =>
@@ -1092,6 +1116,10 @@ test('#4 repair: completion requires a positive result tied to the delivered art
     ['different assistant rows', [delivery, contextual], contextual, false],
     ['later contradiction in the same row', [delivery + contextual + '第二条样例的标题后来复验不匹配。'], contextual, false],
     ['later contradiction in another row', [delivery + explicit, '无障碍清单的标题复验不匹配。'], explicit, false],
+    ['a later expected-only row does not contradict a contextual pass', [delivery + contextual, '预期结果：\n无障碍清单的标题复验不匹配。'], contextual, true],
+    ['an expected failure in the same row does not contradict a contextual pass', [delivery + contextual + '\n预期结果：\n无障碍清单的标题复验不匹配。'], contextual, true],
+    ['a later truncated row may hide a contradiction outside its visible expected section',
+      [delivery + explicit, '预期结果：\n' + 'x'.repeat(3600) + '\n实际结果：\n无障碍清单的标题复验不匹配。'], explicit, false],
     ['unrelated success with a failed acceptance', ['Nebula 缓存测试通过。' + delivery + '无障碍清单的第二条样例仍未通过。'], 'Nebula 缓存测试通过。', false],
   ]) await t.test(name, async t => {
     const deliver = reports.join('').includes(delivery) ? delivery : 'A 已交付无障碍清单和测试日志。';
@@ -1118,8 +1146,10 @@ test('#4 repair: completion requires a positive result tied to the delivered art
     pi.expectLoopStatus('✓ 自动续跑：已完成');
     const log = await sessionLog(pi);
     const requirementId = log.find(e => e.message?.role === 'user').id;
-    const evidence = log.findLast(e => e.message?.role === 'assistant').id;
-    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`[${requirementId} → ${evidence} / ${evidence}]`)));
+    const sourceId = quote => log.find(e => e.message?.role === 'assistant'
+      && e.message.content.some(part => part.type === 'text' && part.text.includes(quote))).id;
+    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor'
+      && e.content.includes(`[${requirementId} → ${sourceId(deliver)} / ${sourceId(validation)}]`)));
     assert.equal(pi.requests.length, reports.length, 'terminal note never triggers a main turn');
   });
 });

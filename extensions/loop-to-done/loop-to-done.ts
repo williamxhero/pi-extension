@@ -446,7 +446,8 @@ function actualSpans(text: string): ProofSpan[] {
     const trimmed = line.trim();
     const atBlockIndent = !/^(?: {4}| *\t)/.test(line);
     if (fence) {
-      if (fence.valid && atBlockIndent && trimmed === fence.marker) fence = undefined;
+      const closing = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (fence.valid && closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) fence = undefined;
       continue;
     }
     // Do not infer the end of a fence inside a Markdown container from a
@@ -454,7 +455,7 @@ function actualSpans(text: string): ProofSpan[] {
     const prefix = /^(?:(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/.exec(trimmed)?.[0] ?? "";
     const opening = /^(`{3,}|~{3,})(.*)$/.exec(trimmed.slice(prefix.length));
     if (opening) {
-      fence = { marker: opening[1], valid: !prefix && atBlockIndent && (opening[1][0] !== "`" || !opening[2].includes("`")) };
+      fence = { marker: opening[1], valid: /^ {0,3}[`~]/.test(line) && (opening[1][0] !== "`" || !opening[2].includes("`")) };
       continue;
     }
     const heading = atBlockIndent ? /^(#{1,6})[ \t]+(.+)$/.exec(trimmed) : null;
@@ -585,6 +586,25 @@ function acceptedSampleCounts(quote: string) {
 }
 
 const nonrepresentative = /(?:不具(?:有|备)?|没有|无|缺乏)代表性|\b(?:unrepresentative|non[- ]?representative|(?:not|never)\s+(?:(?:actually|fully|sufficiently|adequately|truly|all)\s+)*representative|no representative samples?|lack(?:ed|s)?\s+representativeness)\b/i;
+const completionRegression = /未完成|未实现|回归|regression/i;
+
+function contradictedObject(quote: string, siblings: string[]) {
+  const report = objectText(quote);
+  // Exclude another artifact only for a single, exact subject with a failure
+  // predicate. A shared prefix or a bare sample report does not settle scope.
+  if (/[,，、]|以及|并且|\b(?:and|or)\b/i.test(report)) return;
+  const subjects = new Set(siblings.filter(name => {
+    if (!report.startsWith(name)) return false;
+    const tail = report.slice(name.length);
+    if (/[:：]/.test(tail) || siblings.some(other => other !== name && tail.includes(other))) return false;
+    const boundary = /^(?:['’]s)?\s+(?:(?:samples?|checks?|tests?|results?|outputs?)\s+)?(?:(?:is|are|was|were|has|have|had|did|does|do)\s+)?/i.exec(tail)
+      ?? /^(?=\p{Script=Han})(?:的)?(?:(?:样例|样本|输出|验收|测试|验证|核验|校验|结果)(?:均|都|仍|已)*)*/u.exec(tail);
+    if (!boundary) return false;
+    const predicate = tail.slice(boundary[0].length);
+    return [acceptanceFailure, nonrepresentative, completionRegression].some(pattern => predicate.search(pattern) === 0);
+  }));
+  if (subjects.size === 1) return subjects.values().next().value;
+}
 
 function adjacentValidation(source: Row, delivery: ProofCitation, validation: ProofCitation, anchor: string, requirement: string) {
   const parts = proofSpans(source.text);
@@ -923,16 +943,31 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const accepted = requested.length ? acceptedSampleCounts(validation.quote) : [];
       if (requested.some(req => !accepted.some(pass => pass.count === req.count && (!req.representative || pass.representative)))) return verify;
       const representative = requested.some(req => req.representative);
-      const contrary = (s: string) => acceptanceFailure.test(s) || /未完成|未实现|回归|regression/i.test(s)
+      const contrary = (s: string) => acceptanceFailure.test(s) || completionRegression.test(s)
         || (representative && nonrepresentative.test(s));
       const observedProof = (ref: ProofCitation) => observedSpans(row(ref.id, "assistant")!.text)
         .some(p => p.start <= ref.start && p.end >= ref.end && !contrary(p.quote));
-      if (!observedProof(delivery) || !observedProof(validation)
-        || (contextual && proofSpans(validationRow.text).some(p => contrary(p.quote)))
-        || (representative && actualSpans(validationRow.text).some(p => nonrepresentative.test(p.quote)))
-        || laterProof(validation.id, validation.end, ({ quote }) =>
-          (representative && nonrepresentative.test(quote)) ||
-          ((related(anchor, quote) || ((contextual || requested.length > 0) && /样例|标题|标签|验收|\bsamples?\b/i.test(quote))) && contrary(quote)))) return verify;
+      if (!observedProof(delivery) || !observedProof(validation)) return verify;
+      // Classify the full row before applying the citation offset: headings
+      // and fences outside the scanned range still determine what is actual.
+      const hasContradiction = branchRows.slice(branchIndex.get(validation.id)!).some(r => {
+        if (r.role !== "assistant") return false;
+        if (r.partial) return true;
+        const sameRow = r.id === validation.id;
+        return actualSpans(r.text).some(({ quote, start }) => {
+          if (!contrary(quote)) return false;
+          const subject = contradictedObject(quote, siblings);
+          if (subject && binding.object && subject !== binding.object) return false;
+          // Contextual acceptance depends on the whole report; conflicting
+          // representativeness in that report cannot establish sample quality.
+          if (representative && nonrepresentative.test(quote)) return true;
+          if (sameRow && contextual) return true;
+          if (sameRow && start < validation.end) return false;
+          return (!!subject && subject === binding.object) || related(anchor, quote)
+            || ((contextual || requested.length > 0) && /样例|样本|标题|标签|验收|\bsamples?\b/i.test(quote));
+        });
+      });
+      if (hasContradiction) return verify;
       covered.add(key(requirement)); used.push(delivery, validation);
       links.push(`[${requirement.id} → ${delivery.id} / ${validation.id}]`);
     }
