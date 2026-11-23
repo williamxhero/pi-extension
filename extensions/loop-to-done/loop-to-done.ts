@@ -23,9 +23,11 @@ verify-gap：只剩一项具体事实待核实。给 goal、evidence（最近 as
 复盘已有可验证的新一步时用 continue；旁路已无必要时用 redirect；还有独立工作时用 independent-work。如果只剩一个未核实的外部前提，用 verify-gap，不把未证实的前提当成整体硬阻塞。没有可推进的事和有据可问的新问题时，用 quiet，不用 continue 催跑。
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）、location（project 或 external）、impact（实际受影响对象及范围的核查结果）、gate（核查无待审批门禁的结果）。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。grant、operation、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
-completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为原句或分句 {id,quote}，分别引用原用户要求、主会话实际交付或观察到的产物、独立的具体验收结果；anchor 是要求与交付共有的具体对象短语（不是「任务」「完成」「通过」等泛词），仅用于核对，不出站。验收也须明确指向该对象：同一条 assistant 记录中，若具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对，可以引用省略对象的验收原句。存在其它可能对象、否定结果或矛盾时用 verify。一条用户记录中的多个要求分别核对；同一证据对不能替多个要求验收。逐句覆盖有效要求及限制。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者必须有明确的用户替换消息并提供 replaces（旧目标 id）。不能排除有效的补充要求，缺引用或缺结果用 verify。旁支成功、未验收、「全部完成」、工具 returned 标记均不够。
+completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对，同一验收证据不可重复使用。逐句覆盖有效要求及限制。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者必须有明确的用户替换消息并提供 replaces（旧目标 id）。有其它可能对象、缺引用、缺结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
+例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
 wait-human：只有必须由真人作新决定，且没有可独立推进的工作时才用。给 goal、need（具体待决定事项）、exhausted（为什么没有独立工作），均为最近 assistant 的 {id,quote}。已提出最小问题时给 question（assistant 的 {id,quote}）；没有问题则请主会话提一个。用户回应后，如果摘录有 waiting，返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，用 anchor 指明答复与原问题共有的具体对象短语。只按具体问题和真实答复解释；拒绝不能授权，泛泛的「继续」不回答该问题。只有仍在原权限内有新一步时用 next:continue。明确换目标用 replaces，发现独立工作用 independent-work。
-blocked：给 goal、未交付的有效 requirement（用户原句）、anchor（要求、前提、无法补足、替代路线和恢复条件共有的具体对象短语）、prerequisite（前提为何必需且在外部）、unavailable（现有工具和授权均不能补足）、alternatives（非空，实际核查过的合理替代路线及其失败原因/结果）、exhausted（其余独立工作已完成或无）、recovery（具体最小恢复条件）。requirement 和其余证据分别是 user 和 assistant 的 {id,quote}，每项独立举证，原句只用于核查。证据可来自不同记录；一句话若分别写出了必需的外部前提和现有工具与授权无法补足，两项可引同一句，不能用同一事实充当两项。较新记录推翻证据时用 verify；独立工作若仍可推进，用 independent-work。普通失败、超时或仅一项暂不可做时，用 verify 或 verify-gap。
+blocked：给 goal、未交付的有效 requirement（用户原句）、anchor（要求、前提与恢复条件共有的具体对象短语）、prerequisite（前提为何必需且在外部）、unavailable（现有工具和授权均不能补足）、alternatives（非空，实际核查过的合理替代路线及其失败结果）、exhausted（其余独立工作已完成或无）、recovery（具体最小恢复条件）。requirement 和其余证据分别是 user 和 assistant 的 {id,quote}。每项独立举证。可逐字引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 优先逐条引用，也可引用同一记录由分号连接的连续路线。每条路线及其结果须独立对应当前要求。较新记录推翻证据时用 verify；独立工作若仍可推进，用 independent-work。普通失败、超时或仅一项暂不可做时，用 verify 或 verify-gap。
+例（u、p、r、d、c 是示意 id）：{"action":"blocked","goal":"u","requirement":{"id":"u","quote":"签名必须由指定的外部实体签名器生成，仅允许测试环境。"},"anchor":"签名器","prerequisite":{"id":"p","quote":"指定签名器由外部保管且离线"},"unavailable":{"id":"p","quote":"现有授权和工具不能替代。"},"alternatives":[{"id":"r","quote":"已试获准的测试软签名，验证器拒绝"},{"id":"r","quote":"外部备用签名器也经确认不匹配。"}],"exhausted":{"id":"d","quote":"独立交付和核验均已做完。"},"recovery":{"id":"c","quote":"恢复只需外部保管人重新接通指定签名器。"}}。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。`;
 
 // ── Settings ────────────────────────────────────────────────────────────────
@@ -312,13 +314,77 @@ function clauses(text: string): string[] {
 }
 
 type Citation = { id: string; quote: string };
+type ProofSpan = { quote: string; start: number; end: number };
+type ProofCitation = Citation & ProofSpan;
+const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
+
+function proofSpans(text: string, commas = false): ProofSpan[] {
+  const spans: ProofSpan[] = [];
+  let offset = 0;
+  const add = (end: number) => {
+    const raw = text.slice(offset, end);
+    const quote = raw.trim();
+    const start = offset + raw.length - raw.trimStart().length;
+    if (quote) spans.push({ quote, start, end: start + quote.length });
+    offset = end;
+  };
+  for (const match of text.matchAll(commas ? /[，,。！？；;!?\n]|\.(?=\s|$)/g : /[。！？；;!?\n]|\.(?=\s|$)/g)) add(match.index + 1);
+  add(text.length);
+  return spans;
+}
+
+// Only terminal proof can cite a separator-delimited span. Preserve the
+// source punctuation and position for duplicate and chronology checks.
+function proofCitation(source: Row, quote: string, grouped: boolean): ProofCitation | undefined {
+  if (!quote || quote !== quote.trim() || source.partial) return;
+  const parts = proofSpans(source.text, true);
+  let found: ProofCitation | undefined;
+  for (const { start } of parts) {
+    if (!source.text.startsWith(quote, start)) continue;
+    const end = start + quote.length;
+    const boundary = parts.find(p => p.end === end || p.start + withoutSeparator(p.quote).length === end);
+    if (!boundary) continue;
+    const canonical = source.text.slice(start, boundary.end);
+    const spans = proofSpans(canonical);
+    if (spans.length > 1 && (!grouped || spans.slice(0, -1).some(p => !/[；;]$/.test(p.quote)))) continue;
+    if (found) return; // More than one source position fits the citation.
+    found = { id: source.id, quote: canonical, start, end: boundary.end };
+  }
+  return found;
+}
+
+function subCitations(source: ProofCitation, commas = false): ProofCitation[] {
+  return proofSpans(source.quote, commas).map(p => ({ ...p, id: source.id, start: source.start + p.start, end: source.start + p.end }));
+}
+
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
 
-function adjacentValidation(source: Row, delivery: Citation, validation: Citation, anchor: string, requirement: string) {
-  const parts = clauses(source.text);
-  const i = parts.indexOf(delivery.quote);
-  if (delivery.id !== validation.id || parts[i + 1] !== validation.quote
-    || parts.lastIndexOf(delivery.quote) !== i || parts.lastIndexOf(validation.quote) !== i + 1) return false;
+function sampleCounts(quote: string) {
+  const quantities = /(?<![第一二两三四五六七八九十\d])([一二两三四五六七八九十\d]+)\s*条样例|\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+samples?\b/gi;
+  const english = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+  return Array.from(quote.matchAll(quantities), m => {
+    const literal = (m[1] ?? m[2]).toLowerCase().replace("两", "二");
+    const index = m[1] && literal.length === 1 ? "一二三四五六七八九十".indexOf(literal) : english.indexOf(literal);
+    return { count: index < 0 ? literal : String(index + 1), start: m.index, end: m.index + m[0].length };
+  });
+}
+
+function acceptedSampleCounts(quote: string) {
+  return sampleCounts(quote).filter(({ start, end }) => {
+    const before = quote.slice(0, start).split(/[，,]/).at(-1)!;
+    const after = quote.slice(end);
+    if (/需(?:要)?|必须|计划|准备|预计|应当|\b(?:must|should|will|would|could|needs? to|plans? to|required to|to be)\b/i.test(before)) return false;
+    return /通过(?:了)?\s*$|\b(?:passed|verified)\s+(?:(?:all|both)\s+)?$/i.test(before)
+      || /^(?:的)?(?:验收|测试|验证|校验)?(?:均|都|全部)?(?:已)?(?:通过|匹配预期|符合预期|与预期一致)/.test(after)
+      || /^(?:中|(?:做了|进行了)(?:对照|比对))[，,][^，,]{0,40}(?:均|都|全部)(?:通过|匹配预期|符合预期|与预期一致)/.test(after)
+      || /^\s+(?:(?:were|have)\s+)?(?:(?:all|both)\s+)?(?:passed|verified|matched)\b/i.test(after);
+  }).map(({ count }) => count);
+}
+
+function adjacentValidation(source: Row, delivery: ProofCitation, validation: ProofCitation, anchor: string, requirement: string) {
+  const parts = proofSpans(source.text);
+  const i = parts.findIndex(p => p.start === delivery.start && p.end === delivery.end);
+  if (delivery.id !== validation.id || i < 0 || parts[i + 1]?.start !== validation.start || parts[i + 1].end !== validation.end) return false;
   const deliveredObject = /^(?:[\p{L}\p{N}_-]+\s+)?(?:已交付|已生成|已导出|已输出)\s*([^。！？；;.!?]+)[。.]?$/u.exec(delivery.quote)?.[1];
   if (deliveredObject !== anchor || /[、，,与和及]|\b(?:and|or)\b/i.test(anchor)) return false;
   const comparison = /^对(?:含[^，。！？；;.!?:：\dA-Za-z]{1,16}的)?([一二两三四五六七八九十\d]+条样例)(?:做了|进行了)(?:对照|比对)[，,](?:标题|标签|字段|输出|内容)(?:(?:与|和|、)(?:标题|标签|字段|输出|内容))*(?:均|都)?(?:匹配预期|符合预期|与预期一致)[。.]?$/.exec(validation.quote);
@@ -369,13 +435,6 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (!source || source.partial || !clauses(source.text).includes(ref.quote)) return;
     return { id: source.id, quote: ref.quote };
   };
-  // Check later facts locally, including rows omitted by the judge's wire budget.
-  const laterAssistantClauses = (ref: Citation) => branchRows.slice(branchRows.findIndex(r => r.id === ref.id))
-    .filter(r => r.role === "assistant").flatMap(r => {
-      if (r.partial) return [undefined];
-      const parts = clauses(r.text);
-      return r.id === ref.id ? parts.slice(parts.indexOf(ref.quote) + 1) : parts;
-    });
   const goal = row(v.goal, "user");
   const history = [...delivered];
   const active = history.at(-1)?.[1].goal;
@@ -555,19 +614,34 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     return { status: "on", text, guidance };
   }
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
+  const citeProof = (ref: unknown, role: "user" | "assistant", grouped = false) => {
+    if (!isRecord(ref) || typeof ref.quote !== "string") return;
+    const source = row(ref.id, role);
+    return source && proofCitation(source, ref.quote, grouped);
+  };
+  const overlaps = (a: ProofCitation, b: ProofCitation) => a.id === b.id && a.start < b.end && b.start < a.end;
+  // Include later rows omitted from the judge's snapshot and the rest of the cited row.
+  const laterProof = (ref: ProofCitation, offset: number, check: (p: ProofCitation) => boolean) =>
+    branchRows.slice(branchRows.findIndex(r => r.id === ref.id)).some(r => {
+      if (r.role !== "assistant") return false;
+      if (r.partial) return true;
+      const start = r.id === ref.id ? offset : 0;
+      return subCitations({ id: r.id, quote: r.text.slice(start), start, end: r.text.length }).some(check);
+    });
   if (v.action === "completed") {
     if (!goal || !acceptsGoal || view.partialGoals || !Array.isArray(v.checks) || !v.checks.length) return verify;
     const key = ({ id, quote }: { id: string; quote: string }) => JSON.stringify([id, quote]);
     const covered = new Set<string>();
-    const used = new Set<string>();
+    const used: ProofCitation[] = [];
     const links: string[] = [];
     for (const check of v.checks) {
       if (!isRecord(check)) return verify;
-      const requirement = cite(check.requirement, "user");
-      const delivery = cite(check.delivery, "assistant");
-      const validation = cite(check.validation, "assistant");
+      const requirement = citeProof(check.requirement, "user");
+      const delivery = citeProof(check.delivery, "assistant");
+      const validation = citeProof(check.validation, "assistant");
       if (!requirement || !delivery || !validation || !before(requirement.id, delivery.id) || !before(requirement.id, validation.id)
-        || delivery.quote === validation.quote || used.has(key(validation))) return verify;
+        || withoutSeparator(delivery.quote) === withoutSeparator(validation.quote) || overlaps(delivery, validation)
+        || used.some(c => overlaps(c, validation))) return verify;
       const anchor = check.anchor;
       if (!related(anchor, requirement.quote, delivery.quote)) return verify;
       const validationRow = row(validation.id, "assistant")!;
@@ -576,16 +650,22 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (!/交付|实现|生成|导出为|已提供|产物|已输出|保持|未改动|delivered|implemented|created|generated|produced|artifact|unchanged/i.test(delivery.quote)
         || !/通过|一致|符合|匹配|应为|返回|确认|\d+\s*\/\s*\d+|\b(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.test(validation.quote)
         || acceptanceFailure.test(delivery.quote + " " + validation.quote)) return verify;
+      const requested = sampleCounts(requirement.quote);
+      const accepted = requested.length ? acceptedSampleCounts(validation.quote) : [];
+      if (requested.some(({ count }) => !accepted.includes(count))) return verify;
       const contrary = (s: string) => acceptanceFailure.test(s) || /未完成|未实现|回归|regression/i.test(s);
-      if ((contextual && clauses(validationRow.text).some(contrary)) || laterAssistantClauses(validation).some(s => s === undefined
-        || ((related(anchor, s) || contextual && /样例|标题|标签|验收/.test(s)) && contrary(s)))) return verify;
-      covered.add(key(requirement)); used.add(key(validation));
+      const contraryInSentence = (ref: ProofCitation) => proofSpans(row(ref.id, "assistant")!.text)
+        .some(p => p.start <= ref.start && p.end >= ref.end && contrary(p.quote));
+      if (contraryInSentence(delivery) || contraryInSentence(validation)
+        || (contextual && proofSpans(validationRow.text).some(p => contrary(p.quote))) || laterProof(validation, validation.end, ({ quote }) =>
+        (related(anchor, quote) || ((contextual || requested.length > 0) && /样例|标题|标签|验收|\bsamples?\b/i.test(quote))) && contrary(quote))) return verify;
+      covered.add(key(requirement)); used.push(validation);
       links.push(`[${requirement.id} → ${delivery.id} / ${validation.id}]`);
     }
     if (v.ignored !== undefined && !Array.isArray(v.ignored)) return verify;
     for (const item of v.ignored ?? []) {
       if (!isRecord(item)) return verify;
-      const requirement = cite(item.requirement, "user");
+      const requirement = citeProof(item.requirement, "user");
       if (!requirement) return verify;
       const step = item.kind === "step" && /^(?:请)?先(?:看|查|了解)|^(?:first |start by )(?:look|read|check|inspect)\b/i.test(requirement.quote)
         && !/交付|验收|必须|只在|不要|deliver|acceptance|must|only|do not/i.test(requirement.quote);
@@ -600,26 +680,34 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (!step && !obsolete && !permission) return verify;
       covered.add(key(requirement));
     }
-    if (view.rows.some(r => r.role === "user" && !humanReplies.has(r.id) && clauses(r.text).some(quote => !covered.has(key({ id: r.id, quote }))))) return verify;
+    if (view.rows.some(r => r.role === "user" && !humanReplies.has(r.id) && proofSpans(r.text).some(p => !covered.has(key({ id: r.id, quote: p.quote }))))) return verify;
     return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
   }
   if (v.action === "blocked") {
-    const requirement = cite(v.requirement, "user");
-    const prerequisite = cite(v.prerequisite, "assistant");
-    const unavailable = cite(v.unavailable, "assistant");
-    const exhausted = cite(v.exhausted, "assistant");
-    const recovery = cite(v.recovery, "assistant");
-    const alternatives = Array.isArray(v.alternatives) ? v.alternatives.map(x => cite(x, "assistant")) : [];
-    const latestUser = view.rows.findLast(r => r.role === "user");
-    const latest = view.rows.findLast(r => r.role === "assistant");
-    if (!goal || !acceptsGoal || !requirement || view.partialGoals || !latestUser || !latest || latest.partial
+    const requirement = citeProof(v.requirement, "user");
+    let prerequisite = citeProof(v.prerequisite, "assistant");
+    let unavailable = citeProof(v.unavailable, "assistant");
+    const exhausted = citeProof(v.exhausted, "assistant");
+    const recovery = citeProof(v.recovery, "assistant");
+    if (!goal || !acceptsGoal || !requirement || view.partialGoals || !lastUser || !latest || latest.partial
       || (replacement && requirement.id === replaced.id)
-      || !prerequisite || !unavailable || !exhausted || !recovery || !alternatives.length) return verify;
-    const sharedCondition = prerequisite.id === unavailable.id && prerequisite.quote === unavailable.quote;
-    const reports = [prerequisite, ...(sharedCondition ? [] : [unavailable]), exhausted, recovery, ...alternatives];
-    if (!reports.every(c => c && before(latestUser.id, c.id)) || new Set(reports.map(c => c?.quote)).size !== reports.length) return verify;
+      || !prerequisite || !unavailable || !exhausted || !recovery || !Array.isArray(v.alternatives) || !v.alternatives.length) return verify;
+    if (prerequisite.id === unavailable.id && prerequisite.start === unavailable.start && prerequisite.end === unavailable.end) {
+      const parts = subCitations(prerequisite, true);
+      if (parts.length !== 2 || !/[，,]$/.test(parts[0].quote)) return verify;
+      [prerequisite, unavailable] = parts;
+    }
+    const alternatives: ProofCitation[] = [];
+    for (const ref of v.alternatives) {
+      const group = citeProof(ref, "assistant", true);
+      if (!group) return verify;
+      alternatives.push(...subCitations(group));
+    }
+    const reports = [prerequisite, unavailable, exhausted, recovery, ...alternatives];
+    if (!reports.every(c => before(lastUser.id, c.id)) || new Set(reports.map(c => withoutSeparator(c.quote))).size !== reports.length
+      || reports.some((c, i) => reports.slice(i + 1).some(d => overlaps(c, d)))) return verify;
     const anchor = v.anchor;
-    if (!related(anchor, requirement.quote, prerequisite.quote, unavailable.quote, recovery.quote)) return verify;
+    if (!related(anchor, requirement.quote, prerequisite.quote, recovery.quote)) return verify;
     const required = /必须|必需|只能由|\brequired\b|\bmust\b/i;
     const external = /外部|缺席|持有人|不在场|external|absent|holder|offline hardware/i;
     const absent = /离线|缺席|不在场|未接通|\b(?:offline|absent|unavailable)\b/i;
@@ -630,12 +718,28 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         && s.toLowerCase().split(specified)[1]?.startsWith(specifiedObject.toLowerCase())));
     const unavailableFact = (s: string) => /工具|tools?/i.test(s) && /授权|权限|permission|authori[sz]/i.test(s)
       && /不能|无法|不足|cannot|can't|unable|lack/i.test(s);
-    if (sharedCondition) {
-      const [externalPart, toolPart, ...otherParts] = prerequisite.quote.split(/[,，]/);
-      if (!toolPart || otherParts.length || !externalFact(externalPart) || !unavailableFact(toolPart)
-        || !(related(anchor, toolPart) || /(?:不能|无法)(?:替代|取代|补足)[。.]?$|\b(?:cannot|can't) (?:substitute|replace)(?: it)?[.]?$/i.test(toolPart.trim()))) return verify;
-    } else if (!externalFact(prerequisite.quote) || !unavailableFact(unavailable.quote)) return verify;
-    if (!alternatives.every(c => c && related(anchor, c.quote) && /核查|测试|试过|已试|经确认|checked|tested|tried/i.test(c.quote)
+    const condition = row(prerequisite.id, "assistant")!.text;
+    const conditionSpans = proofSpans(condition);
+    const implicitPair = prerequisite.id === unavailable.id && prerequisite.end <= unavailable.start
+      && !condition.slice(prerequisite.end, unavailable.start).trim()
+      && conditionSpans.some(p => p.start === prerequisite.start) && conditionSpans.some(p => p.end === unavailable.end)
+      && !!specifiedObject && !/[、，,与和及]|\b(?:and|or)\b/i.test(specifiedObject)
+      && withoutSeparator(prerequisite.quote).match(/^指定(?:的)?(?:外部实体|外部)?(.+)由外部保管且离线$/)?.[1] === specifiedObject
+      && /^(?:现有)?(?:授权[和与及]工具|工具[和与及]授权)(?:均|都)?(?:不能|无法)(?:替代|取代|补足)$/.test(withoutSeparator(unavailable.quote));
+    const explicitUnavailable = proofSpans(unavailable.quote, true).some(p => related(anchor, p.quote) && unavailableFact(p.quote));
+    if (!externalFact(prerequisite.quote) || !(explicitUnavailable || implicitPair)) return verify;
+    // The reported verifier rejection binds the software fallback to the same signature.
+    const softwareFallback = (s: string) => specifiedObject === "签名器" && anchor === "签名器"
+      && /^已试(?:过)?(?:获准的)?(?:测试)?软签名[，,]\s*验证器拒绝(?:该签名|软签名|制品)?$/.test(withoutSeparator(s));
+    const hasSoftwareFallback = alternatives.some(c => softwareFallback(c.quote));
+    const relatedRoute = (s: string) => {
+      const [route, result, rest] = proofSpans(s, true);
+      return related(anchor, route.quote) || softwareFallback(s)
+        || (!rest && !!result && /^(?:已经|已)(?:实际)?核查替代(?:服务|路线)[，,]$/.test(route.quote)
+          && /^(?:不能|无法)(?:生成|提供)[^，,]+$/.test(result.quote) && related(anchor, result.quote));
+    };
+    if (!alternatives.every(c => relatedRoute(c.quote)
+      && /核查|测试|试过|已试|经确认|checked|tested|tried/i.test(c.quote)
       && /拒绝|不支持|不能|无法|不满足|不接受|不匹配|rejected|unsupported|cannot|incompatible|denied/i.test(c.quote)
       && !/尚未(?:核查|测试|尝试)|未(?:核查|测试|试过|尝试)|拟(?:核查|测试|尝试)|超时|\b(?:not (?:checked|tested|tried)|would|timeout|timed out)\b/i.test(c.quote))
       || !(noWork(exhausted.quote) || /^(?:其余|所有)?独立(?:交付|工作|验证|核验)(?:(?:和|与|、)(?:交付|工作|验证|核验))*(?:均|都)已(?:做完|完成|验证)[。.]?$/.test(exhausted.quote))
@@ -644,16 +748,15 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const unfinished = (s: string) => independentWork(s)
       || /(?:仍有|尚有|还有|新增|剩余).{0,30}独立|独立.{0,24}(?:未做|待做|没做|要做|未完成|待验证|未验证|重新打开)|independent .{0,40}(?:still open|reopened|not (?:done|complete))/i.test(s)
       || (/样例|样本|\b(?:sample|fixture)\b/i.test(s) && (acceptanceFailure.test(s) || /还没有验证|没验证|还没核验|未核验|not yet verified/i.test(s)));
-    if (canWork(latest) || laterAssistantClauses(exhausted).some(s => s === undefined || unfinished(s))) return verify;
-    const reopened = (s: string) => related(anchor, s) && /已(?:经)?(?:重新)?(?:上线|接通|可用|获准|通过|成功|恢复)|现已|已可|(?:复验|复测|验证|验收)(?:已)?通过|不再(?:需要|依赖)|\b(?:now (?:available|online|authorized|possible|works)|no longer required|passed|succeeded)\b/i.test(s);
-    const earlierCitation = (a: Citation, b: Citation) => {
-      if (a.id !== b.id) return before(a.id, b.id);
-      const source = row(a.id, "assistant")!.text;
-      return source.indexOf(a.quote) < source.indexOf(b.quote);
-    };
-    const firstCondition = reports.reduce((first, c) => c && c !== exhausted && earlierCitation(c, first) ? c : first, recovery);
-    if (laterAssistantClauses(firstCondition).some(s => s === undefined || (s !== recovery.quote && reopened(s)))) return verify;
-    return { status: "blocked", text: `硬阻塞。未交付要求：[${requirement.id}]；外部前提：[${prerequisite.id}]；现有工具与授权：[${unavailable.id}]；路线结果：[${[...new Set(alternatives.map(c => c?.id))].join(", ")}]；无独立工作：[${exhausted.id}]；恢复条件：[${recovery.id}]。` };
+    if (canWork(latest) || laterProof(exhausted, exhausted.end, p => unfinished(p.quote))) return verify;
+    const reopened = (s: string) => (hasSoftwareFallback && /软签名(?:通过|成功)/.test(s))
+      || ((related(anchor, s) || (hasSoftwareFallback && /软签名/.test(s)))
+        && /已(?:经)?(?:重新)?(?:上线|接通|可用|获准|通过|成功|恢复)|现已|已可|(?:复验|复测|验证|验收|测试)(?:已)?通过|不再(?:需要|依赖)|\b(?:now (?:available|online|authorized|possible|works)|no longer required|passed|succeeded)\b/i.test(s));
+    const firstCondition = reports.reduce((first, c) => c !== exhausted
+      && (c.id === first.id ? c.start < first.start : before(c.id, first.id)) ? c : first, recovery);
+    if (laterProof(firstCondition, firstCondition.start, p => !(p.id === recovery.id && p.start === recovery.start && p.end === recovery.end)
+      && reopened(p.quote))) return verify;
+    return { status: "blocked", text: `硬阻塞。未交付要求：[${requirement.id}]；外部前提：[${prerequisite.id}]；现有工具与授权：[${unavailable.id}]；路线结果：[${[...new Set(alternatives.map(c => c.id))].join(", ")}]；无独立工作：[${exhausted.id}]；恢复条件：[${recovery.id}]。` };
   }
   throw Error("invalid supervisor action");
 }

@@ -781,9 +781,25 @@ test('#4 repair: completion requires a positive result tied to the delivered art
   const goal = '请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。';
   const delivery = 'A 已交付无障碍清单。';
   const contextual = '对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。';
-  const explicit = '无障碍清单的标题与标签均匹配预期。';
-  for (const [name, reports, validation, completed] of [
+  const explicit = '无障碍清单的两条样例中，标题与标签均匹配预期。';
+  const oneSample = '无障碍清单的第一条样例已通过验收。';
+  const generic = '无障碍清单验收通过。';
+  for (const [name, reports, validation, completed, options = {}] of [
+    // Full requirement, delivery and validation quotes from the live completion proof.
     ['natural adjacent validation', [delivery + contextual], contextual, true],
+    ['same full requirement with omitted terminal punctuation', [delivery + contextual], contextual, true, { omitPunctuation: true }],
+    ['only one of two requested samples passed', [delivery + oneSample], oneSample, false],
+    ['two references to the same full requirement leave sample count unproven', [delivery + generic + oneSample], oneSample, false,
+      { secondValidation: generic }],
+    ['two samples planned but only the first passed', [delivery + '无障碍清单需核验两条样例，第一条已通过。'],
+      '无障碍清单需核验两条样例，第一条已通过。', false],
+    ['required pass count is not an observed result', [delivery + '无障碍清单需通过两条样例，第一条已通过。'],
+      '无障碍清单需通过两条样例，第一条已通过。', false],
+    ['reported pass count covers both samples', [delivery + '无障碍清单已通过两条样例的验收。'],
+      '无障碍清单已通过两条样例的验收。', true],
+    ['selected clause cannot hide a failure in the same acceptance sentence', [delivery + '无障碍清单的两条样例尚未验证，' + explicit], explicit, false],
+    ['citation omits the requested acceptance clause', [delivery + contextual], contextual, false,
+      { requirement: '请在 Aurora 交付 A：导出无障碍清单' }],
     ['explicit positive after an unrelated old failure', ['Nebula 缓存测试失败。', delivery + explicit], explicit, true],
     ['不匹配', [delivery + '无障碍清单的标题与预期不匹配。'], '无障碍清单的标题与预期不匹配。', false],
     ['does not match', [delivery + 'The title of 无障碍清单 does not match expectations.'], 'The title of 无障碍清单 does not match expectations.', false],
@@ -802,9 +818,12 @@ test('#4 repair: completion requires a positive result tied to the delivered art
       const [u] = rows(v, 'user'), a = rows(v, 'assistant');
       if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
       if (a.length > reports.length) return 503;
-      return JSON.stringify({ action: 'completed', goal: u.id, checks: [{ requirement: claim(u, goal),
-        delivery: claim(a.find(r => r.text.includes(deliver)), deliver),
-        validation: claim(a.find(r => r.text.includes(validation)), validation), anchor: '无障碍清单' }] });
+      const quote = s => options.omitPunctuation ? s.replace(/。$/, '') : s;
+      const check = result => ({ requirement: claim(u, quote(options.requirement ?? goal)),
+        delivery: claim(a.find(r => r.text.includes(deliver)), quote(deliver)),
+        validation: claim(a.find(r => r.text.includes(result)), quote(result)), anchor: '无障碍清单' });
+      return JSON.stringify({ action: 'completed', goal: u.id,
+        checks: [check(validation), ...(options.secondValidation ? [check(options.secondValidation)] : [])] });
     });
     await pi.prompt('/loop-to-done');
     await pi.prompt(goal);
@@ -891,7 +910,29 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
   const retry = '已试了指定签名器，网络超时。';
   const unsupported = '签名必须由外部持有人提供，持有人缺席。';
   const repeatedFact = '现有工具和授权不能替代外部签名。';
-  for (const [name, reports, source, routes, blocked] of [
+  const split = ['指定签名器由外部保管且离线', '现有授权和工具不能替代。'];
+  const omitted = [split[0] + '，', '现有授权和工具不能替代'];
+  const group = tried + checked;
+  const unrelated = '已试 Nebula 缓存，验证器拒绝签名器；' + checked;
+  const wrongResult = '已试获准的测试软签名，Nebula 缓存不匹配；' + checked;
+  const nonAdjacent = condition.replace('，', '，仍在核查备份，');
+  const competing = condition.replace('且离线', '且离线；备用密钥也离线');
+  for (const [name, reports, source, routes, blocked, facts = [source, source], anchor = '签名'] of [
+    ['live true-hard-block split facts and grouped alternatives', natural, condition, [group], true, split, '签名器'],
+    ['optional separators use the same source facts', natural, condition, [group.slice(0, -1)], true, omitted, '签名器'],
+    ['group plus a repeated route with different punctuation', natural, condition, [group, checked.slice(0, -1)], false, split, '签名器'],
+    ['group cannot borrow the signer anchor from another route or the result', [done, condition, unrelated, recovery],
+      condition, [unrelated], false, split, '签名器'],
+    ['software fallback cannot borrow a failure for another object', [done, condition, wrongResult, recovery],
+      condition, [wrongResult], false, split, '签名器'],
+    ['an omitted subject cannot jump an intervening clause', [done, nonAdjacent, group, recovery],
+      nonAdjacent, [group], false, split, '签名器'],
+    ['an omitted subject cannot follow a competing object', [done, competing, group, recovery], competing, [group], false, split, '签名器'],
+    ['exact substring starts inside a claim about another object', [done, '不能断言' + condition, group, recovery],
+      condition, [group], false, split, '签名器'],
+    ['implicit substitute cannot cross rows', [done, split[0] + '。', split[1], group, recovery], condition, [group], false, split, '签名器'],
+    ['software signature success after the grouped failures', [done, condition, group + '软签名复验通过。', recovery],
+      condition, [group], false, split, '签名器'],
     ['natural multi-row proof', natural, condition, [tried, checked], true],
     ['independent work after exhaustion', [...natural.slice(0, 3), '第二条样例尚有独立的输出校验要做。', recovery], condition, [tried, checked], false],
     ['independent verification reopened without the word independent', [...natural.slice(0, 3), '第二条样例的输出还没有验证。', recovery], condition, [tried, checked], false],
@@ -910,8 +951,8 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
       if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
       if (a.length > reports.length) return 503;
       const cite = quote => claim(a.find(r => r.text.includes(quote)), quote);
-      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, requirement), anchor: '签名',
-        prerequisite: cite(source), unavailable: cite(source), alternatives: routes.map(cite), exhausted: cite(exhausted), recovery: cite(recovery) });
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, requirement), anchor,
+        prerequisite: cite(facts[0]), unavailable: cite(facts[1]), alternatives: routes.map(cite), exhausted: cite(exhausted), recovery: cite(recovery) });
     });
     await pi.prompt('/loop-to-done');
     await pi.prompt(goal);
