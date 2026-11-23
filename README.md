@@ -4,7 +4,7 @@
 
 | 扩展 | 用途 |
 | --- | --- |
-| [loop-to-done](extensions/loop-to-done/README.md) | 按用户目标引导当前 Pi 会话：进展正常则续跑，绕路时核实必要性、收范围或拉回目标，技术步骤由主会话决定。 |
+| [loop-to-done](extensions/loop-to-done/README.md) | 按用户目标引导当前 Pi 会话：绕路时核实必要性、收范围或拉回目标；实质卡壳时请主会话聚焦复盘。同一卡点没有新线索时不再催促，技术步骤由主会话决定。 |
 
 快速试用：在仓库根目录运行 `pi -e ./extensions/loop-to-done/loop-to-done.ts`。首次使用请先阅读扩展说明中的模型配置与数据发送范围。
 

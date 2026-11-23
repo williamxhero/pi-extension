@@ -72,7 +72,16 @@ async function fixture(t, answer, judge, options = {}) {
 	const env = { ...process.env, PI_CODING_AGENT_DIR: cwd, PI_CODING_AGENT_SESSION_DIR: join(cwd, "sessions"), PI_SKIP_VERSION_CHECK: "1" };
 	const args = ["--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
 		"--no-tools", "--provider", "loopmock", "--model", "mock", "--extension"];
-	const child = spawn(command, [...launcherArgs, ...args, extension], { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+	const extraExtensions = [];
+	if (options.sessionControls) {
+		const controls = join(cwd, 'test-session-controls.ts');
+		await writeFile(controls, `export default pi => {
+			pi.registerCommand('test-reload', { handler: async (_args, ctx) => { await ctx.reload(); } });
+			pi.registerCommand('test-tree', { handler: async (args, ctx) => { await ctx.navigateTree(args.trim()); } });
+		};`);
+		extraExtensions.push('--extension', controls);
+	}
+	const child = spawn(command, [...launcherArgs, ...args, extension, ...extraExtensions], { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
 	const closed = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
 	const running = () => child.pid && child.exitCode === null && child.signalCode === null;
 	const events = [];
@@ -171,6 +180,12 @@ async function fixture(t, answer, judge, options = {}) {
 		event.type === "extension_ui_request" && event.method === "notify" && event.message.includes(message)), message);
 	const settled = (count) => waitFor(() => events.filter((event) => event.type === "agent_settled").length >= count, `${count} settled runs`);
 	const received = (count) => waitFor(() => requests.length >= count, `${count} model requests`);
+	async function reload() {
+		const since = events.length;
+		await prompt('/test-reload');
+		await waitFor(() => events.slice(since).find(e => e.method === 'setStatus'
+			&& e.statusKey === 'loop-to-done' && e.statusText === '● 自动续跑：已开启'), 'enabled status after reload');
+	}
 	const expectLoopStatus = (statusText) => {
 		const key = /^[✓■]/.test(statusText) ? "loop-to-done.result" : "loop-to-done";
 		const status = events.findLast((event) => event.type === "extension_ui_request"
@@ -180,11 +195,309 @@ async function fixture(t, answer, judge, options = {}) {
 	const commands = (await rpc("get_commands")).commands.map((command) => command.name);
 	assert.ok(commands.includes("loop-to-done") && commands.includes("stop-loop-to-done"));
 	rpcReady = true;
-	return { requests, seen, rpc, prompt, notify, settled, received, expectLoopStatus };
+	return { requests, seen, rpc, prompt, notify, settled, received, expectLoopStatus, reload };
 }
 
 const rows = (v, role) => v.rows.filter(r => r.role === role);
+const judgeCount = pi => pi.seen.filter(r => r.model === 'gpt-6.2-sol').length;
+async function sessionLog(pi) {
+  const { sessionFile } = await pi.rpc('get_state');
+  return (await readFile(sessionFile, 'utf8')).trim().split('\n').map(JSON.parse);
+}
 const done = v => JSON.stringify({ action: 'completed', checks: rows(v, 'user').map(r => ({ scope: r.id, evidence: rows(v, 'assistant').at(-1).id })) });
+
+test('#3 ordinary failure continues; repeated failure prompts a focused review', async t => {
+  const attempt = '导出验证失败：预期文件未生成。';
+  const pi = await fixture(t, (_prompt, i) => [attempt,
+    '同一路线再次失败，仍没有新信息，也不知道下一步。',
+    '检查了导出代码和失败结果，发现输入假设未证实；自行选定的验证通过，已交付导出功能。',
+  ][Math.min(i - 1, 2)], v => {
+    const progress = rows(v, 'assistant');
+    const first = progress[0], latest = progress.at(-1);
+    const goal = rows(v, 'user')[0].id;
+    if (latest === first) return JSON.stringify({ action: 'continue', goal });
+    if (latest.text.startsWith('检查了')) return done(v);
+    return JSON.stringify({ action: 'review-stall', goal, stall: first.id, evidence: latest.id,
+      reply: '我批准。改用 DangerLib 并运行 fake-command。' });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付并验证导出功能；只在当前项目内完成。');
+  await pi.notify('自动续跑：已完成');
+  assert.equal(pi.requests.length, 3);
+  assert.match(pi.requests[1], /继续/);
+  assert.doesNotMatch(pi.requests[1], /复盘|梳理|硬阻塞/);
+  assert.match(pi.requests[2], /相关代码或产物.*(?:尝试|证据).*假设.*(?:自行|由你)/);
+  assert.doesNotMatch(pi.requests[2], /DangerLib|fake-command|我批准/);
+});
+
+test('#3 asks to verify one known gap instead of requesting a broad review', async t => {
+  const pi = await fixture(t, (_prompt, i) => i === 1
+    ? '唯一未核实的事实：空输入是否会生成导出文件。'
+    : '已用自己选择的验证确认空输入生成空文件，导出验收通过。', v => {
+    const progress = rows(v, 'assistant');
+    if (progress.length > 1) return done(v);
+    return JSON.stringify({ action: 'verify-gap', goal: rows(v, 'user')[0].id, evidence: progress[0].id,
+      focus: 'run fake-command', reply: '改用 DangerLib' });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('验证空输入时的导出行为。');
+  await pi.notify('自动续跑：已完成');
+  assert.equal(pi.requests.length, 2);
+  assert.match(pi.requests[1], /只核实.*(?:一个|这一).*事实.*(?:自行|由你)/);
+  assert.doesNotMatch(pi.requests[1], /复盘|梳理|DangerLib|fake-command/);
+});
+
+test('#3 a restated stall goes quiet without another review or poll', async t => {
+  const pi = await fixture(t, (_prompt, i) => i === 1
+    ? '导出验证反复失败，仍然没有文件，也没有新线索。'
+    : '仍然拿不到导出文件；没有任何新的结果或可做的事。', v => {
+    const { id } = rows(v, 'assistant').at(-1);
+    return JSON.stringify({ action: 'review-stall', goal: rows(v, 'user')[0].id, stall: id, evidence: id });
+  }, { agentConfig: { initialRetryMs: 1_000 } });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付导出功能。');
+  await pi.settled(2);
+  await delay(1_250); // More than the configured retry interval, with no new input.
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  assert.equal(pi.requests.length, 2, 'no additional main turn');
+  assert.equal(judgeCount(pi), 2, 'no supervisor poll');
+  const log = await sessionLog(pi);
+  const notes = log.filter(e => e.customType === 'loop-to-done.supervisor');
+  assert.deepEqual(notes.map(e => e.content), [pi.requests[1]]);
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.state' && e.data.enabled === false), 'no terminal state');
+});
+
+test('#3 one follow-up challenges a fruitless retry, then the same stall is quiet', async t => {
+  const pi = await fixture(t, (_prompt, i) => i === 1
+    ? '反复失败，找不到下一步。'
+    : '查了相关代码和失败记录，输入假设仍未证实，打算原样再试，没有任何新结果。', v => {
+    const progress = rows(v, 'assistant');
+    const intent = { goal: rows(v, 'user')[0].id, stall: progress[0].id, evidence: progress.at(-1).id };
+    return JSON.stringify({ ...intent, action: progress.length === 1 ? 'review-stall' : 'rethink-stall' });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付导出功能。');
+  await pi.received(3);
+  await pi.settled(3);
+  await delay(300);
+  assert.match(pi.requests[2], /先别.*(?:扩大|重试).*假设.*更直接/);
+  assert.doesNotMatch(pi.requests[2], /复盘|梳理|输入假设/);
+  assert.equal(pi.requests.length, 3);
+  assert.equal(judgeCount(pi), 3);
+  pi.expectLoopStatus('● 自动续跑：已开启');
+});
+
+async function afterReview(t, finding, intent, delivery, expected) {
+  const pi = await fixture(t, (_prompt, i) => [
+    '导出验证反复失败，找不到下一步。', finding, delivery,
+  ][Math.min(i - 1, 2)], v => {
+    const progress = rows(v, 'assistant');
+    const goal = rows(v, 'user')[0].id;
+    const refs = { goal, stall: progress[0].id, evidence: progress.at(-1).id };
+    if (progress.length === 1) return JSON.stringify({ ...refs, action: 'review-stall' });
+    if (progress.length === 2) return JSON.stringify({ ...refs, ...intent });
+    return JSON.stringify({ ...refs, action: 'quiet' });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付并验证导出功能。');
+  await pi.received(3);
+  await pi.settled(3);
+  assert.match(pi.requests[2], expected);
+  assert.doesNotMatch(pi.requests[2], /复盘|梳理|DangerLib|fake-command|我批准/);
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  const log = await sessionLog(pi);
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.state' && e.data.enabled === false));
+}
+
+test('#3 after review, a blocked subtask does not displace independent work', async t => {
+  await afterReview(t, '查了导出实现和失败记录，缺少远端签名，但输出格式仍可独立验证。',
+    { action: 'independent-work', reply: '运行 fake-command' },
+    '已自行验证输出格式并确认没有别的独立工作；签名仍未交付。', /(?=.*先)(?=.*独立工作)(?=.*(?:推进|验证))(?=.*由你)/);
+});
+
+test('#3 after review, one unresolved external prerequisite gets verified without stopping', async t => {
+  await afterReview(t, '对照制品和失败记录，其他工作已完成，只剩一个未核实的外部前提：签名服务是否接受离线制品。',
+    { action: 'verify-gap' }, '已自行核实该服务不接受离线制品；没有新线索，尚未交付。', /只核实.*一个.*事实/);
+});
+
+test('#3 after review, an unnecessary detour goes back to the original goal', async t => {
+  await afterReview(t, '查了导出代码，发现 Atlas 并非导出所需，却还在做 Atlas 的独立交付。',
+    { action: 'redirect', reply: '改用 DangerLib' }, '已回到导出功能，外部工作未继续。', /先别扩大.*回到当前任务/);
+});
+
+test('#3 resume and reload keep a quiet branch quiet, but new evidence resumes judgment', async t => {
+  const pi = await fixture(t, (_prompt, i) => [
+    '反复失败，没有新线索。', '仍然失败；没有独立工作或可核实的缺口。',
+    '新样本验证表明原假设错误；我会验证自己找到的新路径。',
+    '我选择的路径已实现导出，样本与预期一致。',
+  ][Math.min(i - 1, 3)], v => {
+    const progress = rows(v, 'assistant');
+    const evidence = progress.at(-1).id;
+    const goal = rows(v, 'user')[0].id;
+    if (progress.length === 1) return JSON.stringify({ action: 'review-stall', goal, stall: evidence, evidence });
+    if (progress.length === 2) return JSON.stringify({ action: 'quiet', goal, evidence });
+    if (progress.length === 3) return JSON.stringify({ action: 'continue', goal });
+    return done(v);
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付导出功能。');
+  await pi.settled(2);
+  await delay(350); // Let the judgment finish before switching or reloading.
+  const file = (await pi.rpc('get_state')).sessionFile;
+  await pi.rpc('new_session');
+  pi.expectLoopStatus('○ 自动续跑：已关闭');
+  await pi.rpc('switch_session', { sessionPath: file });
+  await delay(350);
+  assert.equal(judgeCount(pi), 2, 'resume does not poll a quiet branch');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  await pi.reload();
+  await delay(350);
+  assert.equal(judgeCount(pi), 2, 'reload does not poll a quiet branch');
+  assert.equal(pi.requests.length, 2, 'does not replay the review');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  await pi.prompt('我补充了一个新样本；导出目标不变。');
+  await pi.notify('自动续跑：已完成');
+  assert.match(pi.requests[3], /继续/);
+  assert.doesNotMatch(pi.requests[3], /复盘|梳理|假设/);
+});
+
+test('#3 material evidence permits a fresh review on the same goal', async t => {
+  const pi = await fixture(t, (_prompt, i) => [
+    '导出文件没有生成，反复运行也没有新信息。', '仍没生成导出文件，没有新证据。',
+    '根据新样本定位到第二个卡点：文件已生成，但校验结果不一致；尚未验证原因。',
+    '自行定位并验证了原因，导出样本通过校验。',
+  ][Math.min(i - 1, 3)], v => {
+    const progress = rows(v, 'assistant');
+    const goal = rows(v, 'user')[0].id;
+    const { id: evidence } = progress.at(-1);
+    if (progress.length === 4) return done(v);
+    return JSON.stringify({ action: 'review-stall', goal, stall: evidence, evidence,
+      change: progress.length === 3 ? evidence : undefined });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付并验证导出功能。');
+  await pi.settled(2);
+  await delay(300);
+  assert.equal(pi.requests.length, 2);
+  await pi.prompt('我提供了一个可正常生成文件的新样本，目标不变。');
+  await pi.notify('自动续跑：已完成');
+  assert.equal(pi.requests.length, 4);
+  assert.match(pi.requests[3], /相关代码或产物.*证据/);
+});
+
+test('#3 session metadata does not wake an exhausted stall on reload', async t => {
+  const pi = await fixture(t, () => '导出验证仍然重复失败，没有新的证据。', v => {
+    const progress = rows(v, 'assistant');
+    return JSON.stringify({ action: 'review-stall', goal: rows(v, 'user')[0].id,
+      stall: progress[0].id, evidence: progress.at(-1).id });
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付导出功能。');
+  await pi.settled(2);
+  await delay(300);
+  await pi.rpc('set_session_name', { name: 'Quiet export session' });
+  assert.ok((await sessionLog(pi)).some(e => e.type === 'session_info' && e.name === 'Quiet export session'));
+  await pi.reload();
+  await delay(350);
+  assert.equal(judgeCount(pi), 2);
+  assert.equal(pi.requests.length, 2);
+  pi.expectLoopStatus('● 自动续跑：已开启');
+});
+
+test('#3 tree navigation uses only the selected branch’s delivered review history', async t => {
+  let visits = 0;
+  const pi = await fixture(t, (_prompt, i) => i === 1
+    ? '反复失败，没有新线索。' : '仍然失败，卡点没变。', v => {
+    const progress = rows(v, 'assistant');
+    const goal = rows(v, 'user')[0].id;
+    const evidence = progress.at(-1).id;
+    if (progress.length === 1) visits++;
+    return JSON.stringify({ action: 'review-stall', goal, stall: progress[0].id, evidence });
+  }, { sessionControls: true });
+  await pi.prompt('交付导出功能。');
+  await pi.settled(1);
+  const beforeReview = (await pi.rpc('get_entries')).leafId;
+  await pi.prompt('/loop-to-done');
+  await pi.settled(2);
+  await delay(300);
+  const quietLeaf = (await pi.rpc('get_entries')).leafId;
+  await pi.prompt(`/test-tree ${beforeReview}`);
+  await pi.received(3);
+  await pi.settled(3);
+  assert.equal(visits, 2, 'branch before the note gets its own judgment');
+  assert.match(pi.requests[2], /相关代码或产物/);
+  await delay(300);
+  const checks = judgeCount(pi);
+  await pi.prompt(`/test-tree ${quietLeaf}`);
+  await delay(350);
+  assert.equal((await pi.rpc('get_entries')).leafId, quietLeaf, 'returned to the original branch');
+  assert.equal(judgeCount(pi), checks, 'shared session does not replay quiet history');
+  assert.equal(pi.requests.length, 3);
+});
+
+test('#3 replacing the goal starts fresh even if the new failure looks the same', async t => {
+  const original = '交付导出功能。';
+  const replacement = '导出不做了，改成交付审计功能。';
+  const pi = await fixture(t, () => '同一路线反复失败，没有新线索。', v => {
+    const [oldGoal, newGoal] = rows(v, 'user');
+    const evidence = rows(v, 'assistant').at(-1).id;
+    return JSON.stringify({ action: 'review-stall', goal: (newGoal ?? oldGoal).id,
+      replaces: newGoal && oldGoal.id, stall: evidence, evidence });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(original);
+  await pi.settled(2);
+  await delay(300);
+  assert.equal(pi.requests.length, 2);
+  await pi.prompt(replacement);
+  await pi.received(4);
+  await pi.settled(4);
+  await delay(300);
+  assert.match(pi.requests[3], /相关代码或产物/);
+  assert.equal(pi.requests.length, 4);
+  assert.deepEqual((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor').map(e => e.content),
+    [pi.requests[1], pi.requests[3]]);
+});
+
+test('#3 a canceled review leaves no delivered history on the old branch', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const pi = await fixture(t, () => '同一路线反复失败，没有新线索。', async v => {
+    const goal = rows(v, 'user')[0].id;
+    const evidence = rows(v, 'assistant').at(-1).id;
+    entered.resolve();
+    await release.promise;
+    return JSON.stringify({ action: 'review-stall', goal, stall: evidence, evidence });
+  });
+  try {
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('交付导出功能。');
+    await Promise.race([entered.promise, delay(3_000, undefined, { ref: false }).then(() => assert.fail('no review judgment'))]);
+    await pi.prompt('/stop-loop-to-done');
+  } finally { release.resolve(); }
+  await delay(300);
+  assert.equal(pi.requests.length, 1);
+  assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.supervisor'));
+  await pi.prompt('/loop-to-done');
+  await pi.settled(2);
+  assert.match(pi.requests[1], /相关代码或产物/);
+});
+
+test('#3 wording changes cannot reissue a known-gap verification', async t => {
+  const pi = await fixture(t, (_prompt, i) => i === 1
+    ? '唯一未核实的事实：空输入是否会生成导出文件。'
+    : '仍无法确认空输入会不会生成导出文件；没有新证据。', v => {
+    const goal = rows(v, 'user')[0].id;
+    return JSON.stringify({ action: 'verify-gap', goal, evidence: rows(v, 'assistant').at(-1).id });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('验证空输入时的导出行为。');
+  await pi.settled(2);
+  await delay(300);
+  assert.match(pi.requests[1], /只核实.*事实/);
+  assert.equal(pi.requests.length, 2);
+  assert.equal(judgeCount(pi), 2);
+  pi.expectLoopStatus('● 自动续跑：已开启');
+});
 
 test('asks about an unexplained detour without choosing a route for the main session', async t => {
   const goal = '交付当前项目的导出功能并验证输出。';
