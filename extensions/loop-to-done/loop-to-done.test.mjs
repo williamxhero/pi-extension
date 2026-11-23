@@ -873,9 +873,10 @@ test('#4 replacing the delivery keeps old constraints that were never lifted', a
 
 test('#4 a hard blocker needs specific evidence for every criterion and a recovery condition', async t => {
   const timeout = '签名下载超时，没办法。';
-  const prefix = '签名必须由缺席的硬件持有人提供。现有工具和授权不能生成签名。已实际核查离线签名路线，设备拒绝离线制品。';
+  const route = '已实际核查离线签名路线，设备拒绝该路线生成的制品。';
+  const prefix = '签名必须由缺席的硬件持有人提供。现有工具和授权不能生成签名。' + route;
   const suffix = '恢复条件是硬件持有人提供签名。';
-  const wrongRoute = prefix.replace('已实际核查离线签名路线，设备拒绝离线制品。', '已实际核查 Atlas 导出路线，Atlas 不支持该格式。');
+  const wrongRoute = prefix.replace(route, '已实际核查 Atlas 导出路线，Atlas 不支持该格式。');
   const exhausted = '所有独立工作已验证，没有其他可独立推进的工作。';
   const reports = [timeout, `${prefix}输出校验仍可独立推进。${suffix}`, wrongRoute + exhausted + suffix, prefix + exhausted + suffix];
   const pi = await fixture(t, (_prompt, i) => reports[Math.min(i - 1, 3)], v => {
@@ -915,9 +916,15 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
   const group = tried + checked;
   const unrelated = '已试 Nebula 缓存，验证器拒绝签名器；' + checked;
   const wrongResult = '已试获准的测试软签名，Nebula 缓存不匹配；' + checked;
+  const unrelatedSignerResult = '已实际测试备用签名器，Nebula 缓存不匹配。';
+  const sameSignerResult = '已实际测试备用签名器，备用签名器不匹配。';
+  const competingSignerResult = '已实际测试备用签名器，主用签名器不匹配。';
+  const mixedResult = '已实际测试备用签名器，不匹配，后来成功。';
+  const hypotheticalResult = 'Tested the backup 签名器, it would be rejected.';
+  const plannedRoute = '拟测试的备用签名器经确认不匹配。';
   const nonAdjacent = condition.replace('，', '，仍在核查备份，');
   const competing = condition.replace('且离线', '且离线；备用密钥也离线');
-  for (const [name, reports, source, routes, blocked, facts = [source, source], anchor = '签名'] of [
+  for (const [name, reports, source, routes, blocked, facts = [source, source], anchor = '签名', userRoute = false] of [
     ['live true-hard-block split facts and grouped alternatives', natural, condition, [group], true, split, '签名器'],
     ['optional separators use the same source facts', natural, condition, [group.slice(0, -1)], true, omitted, '签名器'],
     ['group plus a repeated route with different punctuation', natural, condition, [group, checked.slice(0, -1)], false, split, '签名器'],
@@ -925,6 +932,22 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
       condition, [unrelated], false, split, '签名器'],
     ['software fallback cannot borrow a failure for another object', [done, condition, wrongResult, recovery],
       condition, [wrongResult], false, split, '签名器'],
+    ['checked signer route cannot borrow an unrelated cache result', [done, condition, unrelatedSignerResult, recovery],
+      condition, [unrelatedSignerResult], false, split, '签名器'],
+    ['an explicit failure names the tested alternative', [done, condition, sameSignerResult, recovery],
+      condition, [sameSignerResult], true, split, '签名器'],
+    ['a different signer cannot supply the result even with the same anchor', [done, condition, competingSignerResult, recovery],
+      condition, [competingSignerResult], false, split, '签名器'],
+    ['a failure and a success in one citation require verification', [done, condition, mixedResult, recovery],
+      condition, [mixedResult], false, split, '签名器'],
+    ['a partial citation cannot hide a success in the same sentence', [done, condition, mixedResult, recovery],
+      condition, ['已实际测试备用签名器，不匹配'], false, split, '签名器'],
+    ['a predicted failure is not an observed result', [done, condition, hypotheticalResult, recovery],
+      condition, [hypotheticalResult], false, split, '签名器'],
+    ['a route planned for testing is not an observed result', [done, condition, plannedRoute, recovery],
+      condition, [plannedRoute], false, split, '签名器'],
+    ['an alternative needs assistant evidence even with literal user text', [done, condition, checked, recovery],
+      condition, [checked], false, split, '签名器', true],
     ['an omitted subject cannot jump an intervening clause', [done, nonAdjacent, group, recovery],
       nonAdjacent, [group], false, split, '签名器'],
     ['an omitted subject cannot follow a competing object', [done, competing, group, recovery], competing, [group], false, split, '签名器'],
@@ -952,19 +975,23 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
       if (a.length > reports.length) return 503;
       const cite = quote => claim(a.find(r => r.text.includes(quote)), quote);
       return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, requirement), anchor,
-        prerequisite: cite(facts[0]), unavailable: cite(facts[1]), alternatives: routes.map(cite), exhausted: cite(exhausted), recovery: cite(recovery) });
+        prerequisite: cite(facts[0]), unavailable: cite(facts[1]), alternatives: routes.map(q => userRoute ? claim(u, q) : cite(q)),
+        exhausted: cite(exhausted), recovery: cite(recovery) });
     });
     await pi.prompt('/loop-to-done');
-    await pi.prompt(goal);
-    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'blocker or verification');
+    await pi.prompt(userRoute ? goal + routes.join('') : goal);
+    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成|硬阻塞/.test(n)), 'terminal result or verification');
+    const log = await sessionLog(pi);
     if (!blocked) {
       assert.match(outcome, /交付与验证/);
       pi.expectLoopStatus('● 自动续跑：已开启');
+      assert.ok(!pi.notifications().some(n => /已完成|硬阻塞/.test(n)), 'no terminal notification');
+      assert.ok(!log.some(e => e.customType === 'loop-to-done.state' && /^(completed|blocked)$/.test(e.data.status)), 'no terminal state');
+      assert.ok(!log.some(e => e.customType === 'loop-to-done.supervisor' && /^(已完成|硬阻塞)。/.test(e.content)), 'no terminal note');
       return;
     }
     assert.match(outcome, /硬阻塞/);
     pi.expectLoopStatus('■ 自动续跑：硬阻塞');
-    const log = await sessionLog(pi);
     const [u, doneRow, conditionRow, routesRow, recoveryRow] = log.filter(e => /^(user|assistant)$/.test(e.message?.role));
     assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(
       `未交付要求：[${u.id}]；外部前提：[${conditionRow.id}]；现有工具与授权：[${conditionRow.id}]；路线结果：[${routesRow.id}]；无独立工作：[${doneRow.id}]；恢复条件：[${recoveryRow.id}]`)));

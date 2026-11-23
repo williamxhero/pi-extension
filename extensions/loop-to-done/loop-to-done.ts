@@ -728,20 +728,46 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       && /^(?:现有)?(?:授权[和与及]工具|工具[和与及]授权)(?:均|都)?(?:不能|无法)(?:替代|取代|补足)$/.test(withoutSeparator(unavailable.quote));
     const explicitUnavailable = proofSpans(unavailable.quote, true).some(p => related(anchor, p.quote) && unavailableFact(p.quote));
     if (!externalFact(prerequisite.quote) || !(explicitUnavailable || implicitPair)) return verify;
-    // The reported verifier rejection binds the software fallback to the same signature.
-    const softwareFallback = (s: string) => specifiedObject === "签名器" && anchor === "签名器"
-      && /^已试(?:过)?(?:获准的)?(?:测试)?软签名[，,]\s*验证器拒绝(?:该签名|软签名|制品)?$/.test(withoutSeparator(s));
-    const hasSoftwareFallback = alternatives.some(c => softwareFallback(c.quote));
-    const relatedRoute = (s: string) => {
-      const [route, result, rest] = proofSpans(s, true);
-      return related(anchor, route.quote) || softwareFallback(s)
-        || (!rest && !!result && /^(?:已经|已)(?:实际)?核查替代(?:服务|路线)[，,]$/.test(route.quote)
-          && /^(?:不能|无法)(?:生成|提供)[^，,]+$/.test(result.quote) && related(anchor, result.quote));
+    const attemptPrefix = /^已(?:经)?(?:实际)?(?:核查|测试|尝试|试过|试)(?:了)?\s*|^(?:(?:i|we) )?(?:actually )?(?:checked|tested|tried)\s+/i;
+    const routeFailure = /^(?:(?:也|仍|已|实测|经确认)\s*)*(?:拒绝|不支持|不满足|不接受|不匹配|失败|(?:(?:was|is) )?(?:rejected|unsupported|incompatible|denied|failed)|(?:did|does) not match)$/i;
+    const uncertainResult = /超时|假如|如果|尚未|(?:未|拟)(?:核查|测试|试过|尝试)|计划|预计|可能|但|成功|通过|\b(?:if|would|should|could|might|will|not (?:checked|tested|tried)|timeout|timed out|but|passed|succeeded|successfully)\b/i;
+    const softwareRoute = (route: string) => specifiedObject === "签名器" && anchor === "签名器"
+      && /^(?:获准的)?(?:测试)?软签名$/.test(route);
+    const singleRoute = (s: string) => !!s && !/[、与和或及:：]|\b(?:and|or)\b/i.test(s);
+    const failedAlternative = (c: ProofCitation): "failed" | "software" | undefined => {
+      // A comma can introduce the result or a competing claim. Validate the
+      // entire clause so a citation cannot leave out the competing claim.
+      if (!proofSpans(row(c.id, "assistant")!.text).some(p => p.start === c.start && p.end === c.end)
+        || uncertainResult.test(c.quote)) return;
+      const [attempt, result, extra] = proofSpans(c.quote, true).map(p => withoutSeparator(p.quote));
+      if (extra !== undefined) return;
+      if (result === undefined) {
+        const observed = attempt.match(/^(.+?)(?:也?经确认|实测|\s+was (?:checked|tested|tried) and\s+)(.+)$/i);
+        if (observed && singleRoute(observed[1]) && related(anchor, observed[1]) && routeFailure.test(observed[2])) return "failed";
+        return;
+      }
+      const tested = attempt.match(attemptPrefix);
+      if (!tested) return;
+      const route = attempt.slice(tested[0].length);
+      if (!singleRoute(route)) return;
+      const software = softwareRoute(route);
+      const named = related(anchor, route);
+      const predicate = result.toLowerCase().startsWith(route.toLowerCase()) ? result.slice(route.length).trimStart() : result;
+      const dependent = predicate.replace(/^(?:它|该路线|it\s+)/i, "");
+      const missingOutput = dependent.match(/^(?:不能|无法)(?:生成|提供)(.+)$/)?.[1];
+      if (missingOutput && singleRoute(missingOutput) && related(anchor, missingOutput)
+        && (named || /^替代(?:服务|路线)$/.test(route))) return "failed";
+      if (!named && !software) return;
+      // A verifier can omit the object when rejecting the only tested route.
+      // An explicit object must refer to that route or its output.
+      if (routeFailure.test(dependent)
+        || /^(?:验证器|校验器)拒绝(?:了)?$|^(?:the )?verifier rejected(?: it)?$/i.test(result)
+        || /^(?:验证器|校验器|设备)拒绝(?:了)?该路线(?:生成|提供)的(?:制品|输出)$/.test(result)
+        || (software && /^验证器拒绝(?:该签名|软签名)$/.test(result))) return software ? "software" : "failed";
     };
-    if (!alternatives.every(c => relatedRoute(c.quote)
-      && /核查|测试|试过|已试|经确认|checked|tested|tried/i.test(c.quote)
-      && /拒绝|不支持|不能|无法|不满足|不接受|不匹配|rejected|unsupported|cannot|incompatible|denied/i.test(c.quote)
-      && !/尚未(?:核查|测试|尝试)|未(?:核查|测试|试过|尝试)|拟(?:核查|测试|尝试)|超时|\b(?:not (?:checked|tested|tried)|would|timeout|timed out)\b/i.test(c.quote))
+    const routeResults = alternatives.map(failedAlternative);
+    const hasSoftwareFallback = routeResults.includes("software");
+    if (routeResults.includes(undefined)
       || !(noWork(exhausted.quote) || /^(?:其余|所有)?独立(?:交付|工作|验证|核验)(?:(?:和|与|、)(?:交付|工作|验证|核验))*(?:均|都)已(?:做完|完成|验证)[。.]?$/.test(exhausted.quote))
       || !/恢复条件|恢复(?:只|仅)需|(?:拿到|收到).*后|resume (?:when|once|after)|unblock(?:s|ed)? (?:when|by|once)/i.test(recovery.quote)
       || /重试|稍后|try again|retry later/i.test(recovery.quote)) return verify;
