@@ -728,11 +728,15 @@ function failureSubjects(quote: string, siblings: string[], wholePeer = false) {
   });
 }
 
+const peerCheckName = String.raw`(?:first|repeat) check`;
+const plainPeerCheck = new RegExp(`^(${peerCheckName}) (?:passed|failed)$`);
+const plainPeerLabel = new RegExp(String.raw`^${actualResultTitle.source} \(${peerCheckName}\)$`, "i");
+
 function plainPeerCheckGroup(heading: string, colon: number, titleSubject: string, siblings: string[]) {
   const parts = proofSpans(heading.slice(colon + 1), false, colon + 1);
   return parts.length > 0 && parts.every(({ quote, end }, i) => {
     if (questioned(quote) || (i < parts.length - 1 && !/[；;]$/.test(quote))) return false;
-    const check = /^((?:first|repeat) check) (?:passed|failed)$/.exec(withoutSeparator(quote).replace(/\s+/g, " ").toLowerCase());
+    const check = plainPeerCheck.exec(withoutSeparator(quote).replace(/\s+/g, " ").toLowerCase());
     if (!check) return false;
     const wholeSubject = i === 0 ? objectText(heading.slice(0, end)).replace(/ (?:passed|failed)$/, "") : undefined;
     return !siblings.some(name => name !== titleSubject && (name === check[1] || name === wholeSubject));
@@ -742,35 +746,36 @@ function plainPeerCheckGroup(heading: string, colon: number, titleSubject: strin
 function contradictionScope({ quote, start, end, peer }: ReportSpan, siblings: string[], anchor: string,
   contrary: (s: string) => boolean) {
   const subjects = new Set(failureSubjects(quote, siblings, !!peer));
-  let bounded = true;
-  if (peer) {
-    const throughFinding = peer.quote.slice(0, end - peer.start);
-    const split = throughFinding.search(/[:：]/);
-    if (split !== -1) {
-      const title = throughFinding.slice(0, split);
-      const name = objectText(title);
-      const titleSubject = siblings.includes(name) ? name : undefined;
-      const payload = quote.slice(Math.max(0, peer.start + split + 1 - start)).trimStart();
-      const payloadSubjects = failureSubjects(payload, siblings);
-      const predicate = withoutSeparator(payload).replace(/\s+/g, " ").toLowerCase();
-      // A bare check can inherit the title only within an uninterrupted
-      // sequence of plain checks. Keep each finding's own span for chronology.
-      const titledFailure = titleSubject !== undefined && (
-        (start === peer.start && !questioned(payload)
-          && simpleSiblingFailure.some(pattern => pattern.test(` ${predicate}`) || pattern.test(predicate)))
-        || plainPeerCheckGroup(throughFinding, split, titleSubject, siblings));
-      // Don't exempt on a preferred split or an exact label alone. A
-      // competing, unparsed reference to the current check also vetoes scope.
-      bounded = !!(subjects.size || payloadSubjects.length || titledFailure)
-        && !/[:：]/.test(throughFinding.slice(split + 1))
-        && (!!titleSubject || (!contrary(title) && !related(anchor, title)))
-        && (!!(payloadSubjects.length || titledFailure) || !related(anchor, payload));
-      for (const subject of payloadSubjects) subjects.add(subject);
-      if (titleSubject) subjects.add(titleSubject);
-    }
-  }
+  if (!peer) return { subjects, exclusive: subjects.size === 1 };
+
+  // Keep chronology on the finding, but require the entire heading to be
+  // parsed before exempting a sibling. Text after the failure counts too.
+  const heading = peer.quote;
+  const single = start === peer.start && end === peer.end;
+  const split = heading.search(/[:：]/);
+  if (split === -1 || peer.start + split >= end) return { subjects, exclusive: single && subjects.size === 1 };
+
+  const title = heading.slice(0, split);
+  const name = objectText(title);
+  const titleSubject = siblings.includes(name) ? name : undefined;
+  const payload = quote.slice(Math.max(0, peer.start + split + 1 - start)).trimStart();
+  const payloadSubjects = failureSubjects(payload, siblings);
+  const predicate = withoutSeparator(payload).replace(/\s+/g, " ").toLowerCase();
+  const titledFailure = titleSubject !== undefined && !questioned(payload)
+    && simpleSiblingFailure.some(pattern => pattern.test(` ${predicate}`) || pattern.test(predicate));
+  // The colon can be part of a name rather than a label boundary. Retain
+  // that reading without ignoring a competing title or payload reference.
+  const wholeAssertion = subjects.size > 0
+    && (!!titleSubject || (!contrary(title) && !related(anchor, title)))
+    && (!!(payloadSubjects.length || titledFailure) || !related(anchor, payload));
+  const labeledFailure = payloadSubjects.length > 0 && (titleSubject !== undefined || plainPeerLabel.test(name));
+  const singleFinding = single && !/[:：]/.test(heading.slice(split + 1)) && (wholeAssertion || titledFailure || labeledFailure);
+  const checkGroup = titleSubject !== undefined && plainPeerCheckGroup(heading, split, titleSubject, siblings);
+
+  for (const subject of payloadSubjects) subjects.add(subject);
+  if (titleSubject) subjects.add(titleSubject);
   // Disagreement rules out exemption, not relevance to any exact subject.
-  return { subjects, exclusive: bounded && subjects.size === 1 };
+  return { subjects, exclusive: (singleFinding || checkGroup) && subjects.size === 1 };
 }
 
 function adjacentValidation(source: Row, delivery: ProofCitation, validation: ProofCitation, anchor: string, requirement: string) {
