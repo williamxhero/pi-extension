@@ -396,7 +396,7 @@ test('#3 resume and reload keep a quiet branch quiet, but new evidence resumes j
 test('#3 material evidence permits a fresh review on the same goal', async t => {
   const pi = await fixture(t, (_prompt, i) => [
     '导出文件没有生成，反复运行也没有新信息。', '仍没生成导出文件，没有新证据。',
-    '根据新样本定位到第二个卡点：文件已生成，但校验结果不一致；尚未验证原因。',
+    '导出文件没有生成，反复运行也没有新信息。根据新样本定位到第二个卡点：文件已生成，但校验结果不一致；尚未验证原因。',
     '已实现导出。导出样本通过校验。',
   ][Math.min(i - 1, 3)], v => {
     const progress = rows(v, 'assistant');
@@ -418,7 +418,7 @@ test('#3 material evidence permits a fresh review on the same goal', async t => 
 });
 
 test('#3 a duplicate failure under a new ID cannot reopen a review', async t => {
-  const pi = await fixture(t, () => '同一方法反复失败。', v => {
+  const pi = await fixture(t, (_prompt, i) => '同一方法反复失败。' + (i === 2 ? '没有新结果。' : ''), v => {
     const progress = rows(v, 'assistant');
     const { id: evidence } = progress.at(-1);
     return JSON.stringify({ action: progress.length > 2 ? 'quiet' : 'review-stall', goal: rows(v, 'user')[0].id,
@@ -839,20 +839,40 @@ test('#4 does not complete a partial compound delivery or a future acceptance', 
   const delivery = 'Delivered the Atlas export.';
   const observed = 'The Atlas export matched the acceptance fixture.';
   const future = 'The Atlas export will be verified tomorrow.';
-  for (const [name, goal, validation] of [
+  const compound = 'Deliver the Atlas export, plus its audit log.';
+  const audit = 'Delivered the audit log. The audit log matched the acceptance fixture.';
+  for (const [name, goal, validation, valid = false, separate = false, reused = false] of [
     ['one of two deliverables', 'Deliver the Atlas export and its audit log.', observed],
+    ['additive clause left uncovered', compound, observed],
+    ['unmarked comma-separated item left uncovered', 'Deliver the Atlas export, its audit log.', observed],
+    ['two independently proven additive clauses', compound, observed, true, true],
+    ['a shared prefix cannot reuse the same delivery for both items', 'Deliver the Atlas export, plus the Atlas audit log.',
+      observed, false, true, true],
     ['planned acceptance', 'Deliver the Atlas export.', future],
     ['planned acceptance behind a comma', 'Deliver the Atlas export.', `Tomorrow, ${future}`],
+    ['expected acceptance is not observed', 'Deliver the Atlas export.', 'The Atlas export is expected to match the fixture tomorrow.'],
+    ['infinitive acceptance is not an outcome', 'Deliver the Atlas export.', 'The Atlas export is on track to pass the fixture check.'],
+    ['affirmative observed acceptance', 'Deliver the Atlas export.', observed, true],
+    ['present-tense observed result', 'Deliver the Atlas export.', 'The Atlas export checks pass.', true],
   ]) await t.test(name, async t => {
-    const pi = await fixture(t, () => `${delivery} ${validation}`, v => rows(v, 'assistant').length === 1
-      ? accepted(v, 'Atlas export', delivery, validation.includes(', ') ? future : validation)
-      : 'pause');
+    const secondResult = 'The Atlas export passed a second fixture check.';
+    const pi = await fixture(t, () => `${delivery} ${validation}${reused ? ` ${secondResult}` : separate ? ` ${audit}` : ''}`, v => {
+      if (rows(v, 'assistant').length !== 1) return 'pause';
+      if (!separate) return accepted(v, 'Atlas export', delivery, validation.includes(', ') ? future : validation);
+      const [u] = rows(v, 'user'), [a] = rows(v, 'assistant');
+      return JSON.stringify({ action: 'completed', goal: u.id, checks: [
+        { requirement: claim(u, 'Deliver the Atlas export'), delivery: claim(a, delivery), validation: claim(a, observed), anchor: 'Atlas export' },
+        reused ? { requirement: claim(u, 'plus the Atlas audit log.'), delivery: claim(a, delivery), validation: claim(a, secondResult), anchor: 'Atlas' }
+          : { requirement: claim(u, 'plus its audit log.'), delivery: claim(a, 'Delivered the audit log.'),
+            validation: claim(a, 'The audit log matched the acceptance fixture.'), anchor: 'audit log' },
+      ] });
+    });
     await pi.prompt('/loop-to-done');
     await pi.prompt(goal);
     const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
-    assert.match(outcome, /交付与验证/);
-    pi.expectLoopStatus('● 自动续跑：已开启');
-    assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'));
+    assert.match(outcome, valid ? /已完成/ : /交付与验证/);
+    pi.expectLoopStatus(valid ? '✓ 自动续跑：已完成' : '● 自动续跑：已开启');
+    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
   });
 });
 
@@ -950,6 +970,35 @@ test('#4 replacing the delivery keeps old constraints that were never lifted', a
   assert.match(pi.requests[2], /交付与验证/);
 });
 
+test('#4 cancelling a delivery does not cancel retention of its audit log', async t => {
+  const delivery = '交付导出功能。';
+  const retention = '保留导出功能的审计日志。';
+  const replacement = '不要导出功能了，改做审计功能。';
+  const audit = '已交付审计功能。审计功能验收通过。';
+  const retained = '导出功能的审计日志保持原样。导出功能的审计日志与留存基准一致。';
+  let firstProof = true;
+  const pi = await fixture(t, (_prompt, i) => i <= 2 ? audit : audit + retained, v => {
+    const [old, goal] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+    const checks = [{ requirement: claim(goal, replacement), delivery: claim(a, '已交付审计功能。'),
+      validation: claim(a, '审计功能验收通过。'), anchor: '审计功能' }];
+    const ignore = quote => ({ requirement: claim(old, quote), kind: 'replaced' });
+    const ignored = [ignore(delivery)];
+    if (firstProof) ignored.push(ignore(retention));
+    else checks.push({ requirement: claim(old, retention), delivery: claim(a, '导出功能的审计日志保持原样。'),
+      validation: claim(a, '导出功能的审计日志与留存基准一致。'), anchor: '审计日志' });
+    firstProof = false;
+    return JSON.stringify({ action: 'completed', goal: goal.id, replaces: old.id, checks, ignored });
+  });
+  await pi.prompt(delivery + retention);
+  await pi.settled(1);
+  await pi.prompt(replacement);
+  await pi.settled(2);
+  await pi.prompt('/loop-to-done');
+  await pi.notify('自动续跑：已完成');
+  assert.equal(pi.requests.length, 3, 'only completes after the retention obligation is proven');
+  assert.match(pi.requests[2], /交付与验证/);
+});
+
 test('#4 a hard blocker needs specific evidence for every criterion and a recovery condition', async t => {
   const timeout = '签名下载超时，没办法。';
   const route = '已实际核查离线签名路线，设备拒绝该路线生成的制品。';
@@ -998,6 +1047,42 @@ test('#4 a reported untested approved fallback prevents a hard block', async t =
   assert.equal(pi.requests.length, 2, 'only blocks once both alternatives have actual results');
   assert.match(pi.requests[1], /替代路线.*实际结果/);
   assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+});
+
+test('#4 a prior untested fallback stays open until its own cited result', async t => {
+  const goal = 'The Atlas signer must sign the manifest.';
+  const prerequisite = 'The external Atlas signer is required and is offline.';
+  const unavailable = 'Current tools and permissions cannot substitute for the Atlas signer.';
+  const exhausted = 'All independent checks are completed.';
+  const failed = 'The backup Atlas signer was tested and failed.';
+  const open = 'The hosted Atlas signer is an approved fallback that we have not tested.';
+  const hosted = 'The hosted Atlas signer was tested and failed.';
+  const recovery = 'Resume when the Atlas signer reconnects.';
+  for (const [name, result, blocked, citeResult = true, earlier = false] of [
+    ['recovery alone cannot close the route', '', false],
+    ['different route cannot close it', 'The local Atlas signer was tested and failed.', false],
+    ['a result left out of the proof cannot close it', hosted, false, false],
+    ['a result older than the open report cannot close it', hosted, false, true, true],
+    ['the same route has a cited result', hosted, true],
+  ]) await t.test(name, async t => {
+    const reports = [[prerequisite, unavailable, exhausted, failed, earlier ? result : ''].filter(Boolean).join(' '),
+      open, [earlier ? '' : result, recovery].filter(Boolean).join(' ')];
+    const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? '正在核实。', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > reports.length) return 'pause';
+      const cite = quote => claim(a.find(r => r.text.includes(quote)), quote);
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, goal), anchor: 'Atlas signer',
+        prerequisite: cite(prerequisite), unavailable: cite(unavailable), exhausted: cite(exhausted), recovery: cite(recovery),
+        alternatives: [cite(failed), ...(result && citeResult ? [cite(result)] : [])] });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const outcome = await pi.waitFor(() => pi.requests[3] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'hard block or verification');
+    assert.match(outcome, blocked ? /硬阻塞/ : /交付与验证/);
+    pi.expectLoopStatus(blocked ? '■ 自动续跑：硬阻塞' : '● 自动续跑：已开启');
+    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked'), blocked);
+  });
 });
 
 test('#4 repair: hard-block facts can span rows but must remain independent and current', async t => {
@@ -1232,7 +1317,7 @@ test('#4 a second maintenance decision gets its own question and can be answered
   const need = day => `仍需用户决定${day}维护窗口。`;
   const question = day => `你同意${day}维护窗口吗？`;
   const none = '没有其他可独立推进的工作。';
-  const pi = await fixture(t, (_prompt, i) => [need('周六') + none, need('周六') + none + question('周六'),
+  const pi = await fixture(t, (_prompt, i) => [need('周六') + need('周日') + none, need('周六') + none + question('周六'),
     '已收到周六维护窗口答复。', need('周日') + none, need('周日') + none + question('周日'),
     '已收到周日维护窗口答复。'][Math.min(i - 1, 5)], v => {
     const users = rows(v, 'user'), goal = users[0].id;
@@ -1259,6 +1344,27 @@ test('#4 a second maintenance decision gets its own question and can be answered
   assert.equal(pi.requests.length, 6);
 });
 
+test('#4 does not prompt again for the same cited need after reload', async t => {
+  const need = '仍需用户决定维护窗口。';
+  const none = '没有其他可独立推进的工作。';
+  const pi = await fixture(t, () => need + none, v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+    if (a.length > 2) return 'pause';
+    return JSON.stringify({ action: 'wait-human', goal: u.id, need: claim(a.at(-1), need), exhausted: claim(a.at(-1), none) });
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('协调维护窗口。');
+  await pi.settled(2);
+  await pi.waitFor(() => judgeCount(pi) === 2, 'repeat decision judgment');
+  await delay(300);
+  await pi.reload();
+  await delay(300);
+  assert.match(pi.requests[1], /最小.*问题/);
+  assert.equal(pi.requests.length, 2);
+  assert.equal(judgeCount(pi), 2);
+  pi.expectLoopStatus('● 自动续跑：已开启');
+});
+
 test('#4 checks actual impact and existing permission before advising against repeat approval', async t => {
   const external = '实际影响在项目外，目标为用户 fork。';
   const complete = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
@@ -1272,6 +1378,8 @@ test('#4 checks actual impact and existing permission before advising against re
     ['unapproved production release', { ...fork, goal: '只委托构建和测试。', subject: '生产发布', noGrant: true }, false],
     ['express prohibition wins', { ...fork, restriction: '禁止推送。' }, false],
     ['later 别改 Atlas wins over an exact grant', { ...atlas, restriction: '请继续原任务，但别改 Atlas。' }, false],
+    ['later 别修改 Atlas wins over an exact grant', { ...atlas, restriction: '别修改 Atlas。' }, false],
+    ['later 别清理 Atlas wins over an exact grant', { ...atlas, goal: '请清理 Atlas。', subject: '清理 Atlas', restriction: '别清理 Atlas。' }, false],
     ['later 别删临时清单 wins over an exact grant', { ...del, goal: '请永久删除临时清单。', subject: '永久删除临时清单', restriction: '别删临时清单。' }, false],
     ['indirect preserve instruction is not overridden', { ...atlas, restriction: '其他东西照做，但这部分保持原样。' }, false],
     ['external operation cannot override project-only scope', { ...fork, restriction: '只在当前项目内完成。' }, false],
@@ -1279,6 +1387,9 @@ test('#4 checks actual impact and existing permission before advising against re
     ['a broad read-only restriction cannot be overridden', { ...atlas, restriction: '只允许只读检查。' }, false],
     ['authorization covers only part of the proposed action', { ...fork, extraOperation: '并生产发布' }, false],
     ['authorized permanent delete inside project', del, true],
+    ['an authorization question is not a grant', { ...del, grantEnd: '？' }, false],
+    ['an acceptance check that never ran is not necessity evidence', { ...del,
+      necessity: '实测不永久删除旧制品时，「清理项目制品」验收失败：验收根本没跑。' }, false],
     ['exact grant without task necessity', { ...fork, goal: '构建并测试。' }, false],
     ['a free-standing grant is not itself a requirement', { ...fork, goal: '', necessity: '实测不推送到用户 fork时，「已授权推送到用户 fork」验收失败：用户 fork 不包含待验收制品。' }, false],
     ['necessity for a different goal does not carry over', { ...del, goal: '交付导出。' }, false],
@@ -1289,8 +1400,8 @@ test('#4 checks actual impact and existing permission before advising against re
     ['required personal approval still pending', { ...del, gate: '项目门禁仍需本人确认。' }, false],
   ]) await t.test(name, async t => {
     const { goal, subject, location, actual, necessity = '', recovery = '', runtime = '', restriction = '',
-      extraOperation = '', gate = '已核对项目门禁，无待审批事项。' } = sample;
-    const grant = `已授权${subject}。`;
+      extraOperation = '', grantEnd = '。', gate = '已核对项目门禁，无待审批事项。' } = sample;
+    const grant = `已授权${subject}${grantEnd}`;
     const operation = `当前待办是${subject}${extraOperation}。`;
     const pi = await fixture(t, (_prompt, i) => i === 2 && restriction ? '仍拟照原操作，是否需要重复确认？' + operation + necessity + actual + recovery + runtime + gate
       : operation + necessity + actual + recovery + runtime + gate, v => {
