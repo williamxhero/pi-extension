@@ -449,20 +449,30 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
   const spans: ProofSpan[] = [];
   let report: "actual" | "expected" | "mixed" = "actual";
   let example: { level?: number; next?: "fence" | "heading" } | undefined;
-  let fence: { marker: string; boundsExample: boolean } | undefined;
+  let fence: { marker: string; quoted: boolean; boundsExample: boolean } | undefined;
   let uncertainFence = false;
   let list: { indent: number; certain: boolean } | undefined;
   let paragraph = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     // Strip the line ending, not whitespace on the delimiter itself.
     const line = raw.replace(/\r?\n$/, "");
+    const quoteLine = /^ {0,3}> ?(.*)$/s.exec(line)?.[1];
     if (fence) {
-      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-      if (closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
-        if (fence.boundsExample && example) example.next = "heading";
+      const inside = fence.quoted ? quoteLine : line;
+      if (inside === undefined) {
+        // The quote ended without a verified closer. Scan this line as a
+        // possible finding, but don't let it or a later line supply proof.
+        if (mode === "proof") break;
+        uncertainFence = true;
         fence = undefined;
+      } else {
+        const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
+        if (closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
+          if (fence.boundsExample && example) example.next = "heading";
+          fence = undefined;
+        }
+        continue;
       }
-      continue;
     }
     if (/^[ \t]*$/.test(line)) { paragraph = false; continue; }
     const trimmed = line.trim();
@@ -478,11 +488,14 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
     // The delimiter itself cannot prove that a container ended. Once its
     // provenance is uncertain, another delimiter cannot restore it in this row.
     if (opening && !uncertainFence) {
-      if (list || prefix || !atBlockIndent || (opening[1][0] === "`" && opening[2].includes("`"))) {
+      // Only a single explicit quote prefix can contain a verified fence;
+      // it cannot bound an outer example or set outer report scope.
+      const quoted = quoteLine !== undefined && /^ {0,3}[`~]/.test(quoteLine);
+      if (list || (prefix && !quoted) || !atBlockIndent || (opening[1][0] === "`" && opening[2].includes("`"))) {
         if (mode === "proof") break;
         uncertainFence = true;
       } else {
-        fence = { marker: opening[1], boundsExample: indent === 0 && example?.next === "fence" };
+        fence = { marker: opening[1], quoted, boundsExample: !quoted && indent === 0 && example?.next === "fence" };
         if (example) example.next = undefined;
         paragraph = false;
       }
@@ -541,7 +554,9 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
       if (label?.[2]) addSuffix(label[2]);
       continue;
     }
-    if (atBlockIndent && !prefix && (report !== "actual" || expectedLabel)) {
+    // Only skip a prefix known to be expected. In mixed continuation text,
+    // another inline label cannot discard a possible finding before it.
+    if (atBlockIndent && !prefix && (report === "expected" || expectedLabel)) {
       const suffix = inlineActualSuffix(expectedLabel && label ? label[2] : content);
       if (suffix !== undefined) {
         // Neither the suffix nor a following line is proven actual, but

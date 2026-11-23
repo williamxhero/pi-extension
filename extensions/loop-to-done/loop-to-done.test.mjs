@@ -1046,6 +1046,8 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
   const auditDelivery = 'Delivered the Atlas export audit log.';
   const auditPassed = 'The Atlas export audit log matches the acceptance fixture.';
   const failed = 'The Atlas export samples were not representative.';
+  const quotedFence = '> ~~~text\n> Sample output.\n> ~~~';
+  const repeatFailure = 'The Atlas export failed the repeat check.';
   for (const [name, report, valid, compound] of [
     ['B8 context: an inline actual failure after expected text vetoes the pass',
       'Expected result:\nThe Atlas export matches the fixture.\nActual result: The Atlas export failed the repeat check.', false, false],
@@ -1073,6 +1075,14 @@ test('B8 later reports preserve actual failures and exact sibling scope', async 
       'Expected result: Both samples are representative. Actual result: The Atlas export samples were not representative.', false, false],
     ['B8 uncertainty: a split inline actual label cannot hide a later sample finding',
       `## Expected result: Both samples are representative. Actual result:\n${failed}`, false, false],
+    ['B8 review fix: a second inline label cannot hide a failure in mixed text',
+      `Expected result: The export matches the fixture. Actual result:\n${repeatFailure} Observed output: See the test log.`, false, false],
+    ['B8 review fix: an outer expected failure after a quoted fence does not veto the pass',
+      `${quotedFence}\n\n## Expected result:\n${repeatFailure}`, true, false],
+    ['B8 review fix: an outer actual failure after a quoted fence vetoes the pass',
+      `${quotedFence}\n\n## Actual result:\n${repeatFailure}`, false, false],
+    ['B8 review fix: an unquoted line before the closer can still contradict the pass',
+      `> ~~~text\n${repeatFailure}\n> ~~~`, false, false],
     ['B8 boundary: a failure only in the expected part of a mixed line does not veto the pass',
       `Expected result: ${failed} Actual result: ${passed}`, true, false],
     ['B8 boundary: an inline actual marker inside a fence does not veto the pass',
@@ -1127,6 +1137,10 @@ test('B8 expected and actual result sections keep their own evidence', async t =
     ['B8 context: an earlier actual failure does not veto an inline repeat pass', `${report}\nActual result:\n${failed}\n## Actual result: ${passed}`, passed, true],
     ['B8 context: fenced text does not duplicate the bounded actual result after it',
       `${delivery}\nExample report format:\n\`\`\`text\nActual result: ${passed}\n\`\`\`\n\n## Actual result:\n${passed}`, passed, true],
+    ['B8 review fix: only the outer result after a quoted fence supplies proof',
+      `${delivery}\n> ~~~text\n> Actual result: ${passed}\n> ~~~\n\n## Actual result:\n${passed}`, passed, true],
+    ['B8 review fix: a malformed quoted closer cannot establish later proof',
+      `${delivery}\n> ~~~text\n> Sample output.\n> ~~~ extra\n\n## Actual result:\n${passed}`, passed],
     ['B8 context: a fence nested beneath the Markdown example cannot release a subheading',
       `${delivery}\n## Example report format\n\`\`\`text\nSample format.\n\`\`\`\n\n### Actual result\n${passed}`, passed],
     ['B8 uncertainty: a list fence cannot prove that a dedented delimiter closed it',
@@ -1145,6 +1159,8 @@ test('B8 expected and actual result sections keep their own evidence', async t =
       `${delivery}\n## Example report format\n-\tSample format.\n\n  ## Actual result: ${passed}`, passed],
     ['B8 boundary: an inline actual marker cannot establish a pass after an expected result',
       `${delivery}\nExpected result: sample format. Actual result: ${passed}`, passed],
+    ['B8 review fix: a second inline label does not turn mixed text into proof',
+      `${delivery}\nExpected result: The export matches the fixture. Actual result:\n${passed} Observed output: See the test log.`, passed],
     ['B8 boundary: a quoted inline actual marker cannot establish a pass',
       `${delivery}\n> Expected result: sample format. Actual result: ${passed}`, `Actual result: ${passed}`],
     ['B8 boundary: a fenced inline actual marker cannot establish a pass',
