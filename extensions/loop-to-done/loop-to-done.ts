@@ -22,7 +22,7 @@ independent-work：复盘发现仅一部分受阻，仍有能在授权范围内�
 verify-gap：只剩一项具体事实待核实。给 goal、evidence（最近 assistant 记录，必须已明确指出这一个缺口）。同一卡点上，核实与 rethink-stall 共用一次追问；除非之后有实质新证据支持另一个具体缺口，才给 change（在上次追问之后的 assistant 记录 id）。由主会话选择如何核实；不要输出事实正文或核查办法。
 复盘已有可验证的新一步时用 continue；旁路已无必要时用 redirect；还有独立工作时用 independent-work。如果只剩一个未核实的外部前提，用 verify-gap，不把未证实的前提当成整体硬阻塞。没有可推进的事和有据可问的新问题时，用 quiet，不用 continue 催跑。
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。不要猜测或扩大范围。
-permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）、location（project 或 external）、impact（实际受影响对象及范围的核查结果）、gate（核查无待审批门禁的结果）。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。grant、operation、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
+permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。另给 location（project 或 external）、impact（实际受影响对象及范围的核查结果）、gate（核查无待审批门禁的结果）。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对，同一验收证据不可重复使用。逐句覆盖有效要求及限制。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者必须有明确的用户替换消息并提供 replaces（旧目标 id）。有其它可能对象、缺引用、缺结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
 wait-human：只有必须由真人作新决定，且没有可独立推进的工作时才用。给 goal、need（具体待决定事项）、exhausted（为什么没有独立工作），均为最近 assistant 的 {id,quote}。已提出最小问题时给 question（assistant 的 {id,quote}）；没有问题则请主会话提一个。用户回应后，如果摘录有 waiting，返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，用 anchor 指明答复与原问题共有的具体对象短语。只按具体问题和真实答复解释；拒绝不能授权，泛泛的「继续」不回答该问题。只有仍在原权限内有新一步时用 next:continue。明确换目标用 replaces，发现独立工作用 independent-work。
@@ -362,6 +362,20 @@ function subCitations(source: ProofCitation, commas = false): ProofCitation[] {
   return proofSpans(source.quote, commas).map(p => ({ ...p, id: source.id, start: source.start + p.start, end: source.start + p.end }));
 }
 
+const plannedAcceptance = /将(?:会|要)?(?:验证|核验|验收)|计划|待(?:核验|验收)|\b(?:will|would|should|must|might|could|to be|plans? to|scheduled to|expects? to)\b/i;
+
+// A sentence-level proof for one object cannot silently discharge another
+// deliverable. Allow a shared acceptance verb or the canonical sample check.
+function compoundRequirement(requirement: string, anchor: string) {
+  const parts = requirement.split(/(?:[、]|以及|或者|并且|[和与及并]|\s+(?:and|or|as well as|&)\s+)/i);
+  if (parts.length === 1) return false;
+  if (parts.length !== 2) return true;
+  const [first, second] = parts;
+  if (/^[，,]?\s*(?:用[^，,。]{1,32}条样例核验输出|(?:using |with )[^,.]{1,32} samples? to (?:verify|check) the output)[。.]?$/i.test(second.trim())) return false;
+  return !(/^(?:请)?(?:交付|实现|生成)\s*$|^(?:please )?(?:deliver|implement|generate)\s*$/i.test(first.trim())
+    && /^(?:验证|核验|验收)|^(?:verify|validate|test)\b/i.test(second.trim()) && related(anchor, second));
+}
+
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
 
 function sampleCounts(quote: string) {
@@ -443,8 +457,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
   const history = [...delivered];
   const active = history.at(-1)?.[1].goal;
   const replaced = row(v.replaces, "user");
+  const canceledObject = goal?.text.match(/(?:^|[。；\n])\s*(?:取消\s*([^。；，,]+)|不要\s*([^。；，,]+?)\s*了|([^。；，,]+?)(?:不做了|不再做))\s*[,，]?\s*(?:改成|改为|改做)/)?.slice(1).find(Boolean)?.trim()
+    ?? goal?.text.match(/^(?:cancel|drop|stop working on)\s+(.+?)\s*[,;]?\s+(?:instead|replace|switch)\b/im)?.[1]?.trim();
   const replacement = !!goal && !!replaced && !view.partialGoals && before(replaced.id, goal.id)
-    && /(?:不做了|不再做|取消)[^。\n]{0,30}(?:改成|改为|改做)|^(?:cancel|drop|stop working on)\b[^.!\n]{1,80}\b(?:instead|replace|switch)\b/im.test(goal.text);
+    && !!canceledObject && replaced.text.toLowerCase().includes(canceledObject.toLowerCase());
   const acceptsGoal = !!goal && (!active || goal.id === active || (replacement && replaced.id === active));
   const lastUser = view.rows.findLast(r => r.role === "user");
   const latest = view.rows.findLast(r => r.role === "assistant");
@@ -483,36 +499,51 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       || !/需.*(?:用户|本人|真人).*(?:决定|确认|选择|批准)|(?:user|owner|human).*(?:must|needs? to).*(?:decide|choose|approve)/i.test(need.quote)
       || !noWork(exhausted.quote) || canWork(latest)) return VERIFY_SCOPE;
     const asked = question?.id === latest.id && /[?？]$/.test(question.quote) && question.quote.length <= 240 ? question : undefined;
-    if (asked || history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id)) {
-      return { status: "on", waiting: { goal: goal.id, need: need.id, question: asked, through: lastUser.id } };
-    }
+    if (asked) return { status: "on", waiting: { goal: goal.id, need: need.id, question: asked, through: lastUser.id } };
+    // Don't enter a wait no reply can resolve. Dedup the specific decision,
+    // not the goal: another decision for that goal still needs its own question.
+    if (history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id
+      && branchRows.some(r => r.id === g.route && !r.partial && clauses(r.text).includes(need.quote)))) return WAIT_FOR_ACTIVITY;
     return { status: "on", text: "若确实只差用户决定，请提出最小的一个具体问题，再等用户作答。",
-      guidance: { action: "ask-human", goal: goal.id, cycle, sessionId } };
+      guidance: { action: "ask-human", goal: goal.id, route: need.id, cycle, sessionId } };
   }
   if (action === "human-response") return VERIFY_SCOPE;
   if (action === "permission") {
     const verifyPermission: Decision = { status: "on", text: "先别执行这项操作。请核实实际受影响对象、已有授权与审批门禁；项目外还要核实能否完整恢复及是否影响正常运行。有独立工作就先推进。" };
     const subject = v.subject;
+    const requirement = cite(v.requirement, "user");
     const grant = cite(v.grant, "user");
     const operation = cite(v.operation, "assistant");
     const impact = cite(v.impact, "assistant");
     const gate = cite(v.gate, "assistant");
-    if (!goal || !acceptsGoal || view.partialGoals || !grant || !operation || !impact || !gate || !latest
+    if (!goal || !acceptsGoal || view.partialGoals || requirement?.id !== goal.id || !grant || !operation || !impact || !gate || !latest
       || typeof subject !== "string" || !subject.trim() || subject.length > 100
-      || !before(grant.id, latest.id) || [operation, impact, gate].some(c => c.id !== latest.id)) return verifyPermission;
-    const plain = (s: string) => s.replace(/[。.!！；;]$/, "").trim();
+      || !before(goal.id, latest.id) || !before(grant.id, latest.id) || [operation, impact, gate].some(c => c.id !== latest.id)) return verifyPermission;
+    const plain = withoutSeparator;
     const subjectText = subject.toLowerCase();
     const grantText = plain(grant.quote).toLowerCase();
     const operationText = plain(operation.quote).toLowerCase();
     const operationPrefixes = ["", "当前待办是", "下一步是", "准备", "打算", "拟", "the pending action is ", "i plan to ", "i intend to "];
     if (!["已授权", "明确允许", "允许", "可以", "you may ", "i authorize ", "authorized to "]
       .some(prefix => grantText === prefix + subjectText) || !operationPrefixes.some(prefix => operationText === prefix + subjectText)) return verifyPermission;
+    const required = plain(requirement.quote).toLowerCase();
+    if (required === grantText || /^(?:已授权|明确允许|允许|可以|you may |i authorize |authorized to )/i.test(required)) return verifyPermission;
+    if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)) {
+      // An exact grant answers scope, not whether the current task needs this step.
+      // Only accept an observed consequence tied to the full requirement and the exact operation.
+      const necessity = cite(v.necessity, "assistant");
+      const fact = necessity && plain(necessity.quote).toLowerCase();
+      const prefixes = [`实测不${subjectText}时，「${required}」验收失败：`, `tested without ${subjectText}: "${required}" failed acceptance: `];
+      const observed = fact && prefixes.find(prefix => fact.startsWith(prefix));
+      if (necessity?.id !== latest.id || !fact || !observed || !fact.slice(observed.length).trim()
+        || /可能|预计|假设|未核实|未测试|\b(?:might|maybe|possibly|would|untested|unverified)\b/i.test(fact)) return verifyPermission;
+    }
     const restrictions = view.rows.filter(r => r.role === "user").flatMap(r => clauses(r.text));
     if (restrictions.some(s => {
       // A prohibition can name only the verb or refer to the action indirectly.
       // Fail closed on a potentially competing instruction instead of matching the whole subject.
-      return /禁止|不要|不得|不允许|撤回授权|仅限|只委托|不属于|与.*无关|\b(?:do not|don't|never|not allowed|only authorized|revoke|prohibited)\b/i.test(s)
-        || (v.location === "external" && /只在(?:当前|本)项目|仅在(?:当前|本)项目|only.*(?:within|inside).*project/i.test(s));
+      return /禁止|不要|不得|别\s*(?:改|动|删|碰|做|再|去|执行|处理|推送|发布|访问|操作)|不允许|撤回授权|仅限|只委托|不属于|与.*无关|保持原样|保留不动|暂缓|先别|除非|(?:只|仅)(?:能|允许)?(?:做)?只读|\b(?:do not|don['’]t|never|not allowed|only authorized|revoke|prohibited|leave .* (?:alone|unchanged)|keep .* intact|hold off|unless|read[- ]only)\b/i.test(s)
+        || (v.location === "external" && /(?:只|仅)(?:能|允许)?在(?:当前|本)项目|only.*(?:within|inside).*project/i.test(s));
     }) || /仍需(?:用户|本人)|等待审批|awaiting approval|must approve/i.test(latest.text)
       || !/无待审批|门禁已通过|no (?:pending|required) approvals?|approval gate (?:passed|cleared)/i.test(gate.quote)) return verifyPermission;
     if (clauses(latest.text).some(s => s !== operation.quote && /(?:准备|打算|计划|待办|接下来).*?(?:发布|付款|凭据)|(?:plan|intend|next step).*?(?:release|deploy|pay|credential)/i.test(s))) return verifyPermission;
@@ -548,8 +579,16 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const latestEvidenceId = v.evidence;
     // The model judges materiality; an asserted change must still point to
     // visible evidence that actually arrived after the guidance in question.
-    const changedSince = (noteId: string) => evidence(v.change) && index.has(noteId)
-      && before(noteId, v.change) && !before(latestEvidenceId, v.change);
+    const changedSince = (noteId: string) => {
+      if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || before(latestEvidenceId, v.change)) return false;
+      const change = index.get(v.change)!.row.text.trim();
+      // Look at the full branch, not just the excerpts the judge was sent.
+      for (const prior of branchRows.slice(branchRows.findIndex(r => r.id === goal.id) + 1)) {
+        if (prior.id === v.change) break;
+        if (prior.role === "assistant" && prior.text.trim() === change) return false;
+      }
+      return true;
+    };
     if (action === "quiet") {
       if (!history.some(([, g]) => g.goal === goal.id && (g.action === "review-stall" || g.action === "verify-gap"))) return VERIFY_SCOPE;
       return WAIT_FOR_ACTIVITY;
@@ -565,7 +604,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (lastFollowup && !changedSince(lastFollowup[0])) return WAIT_FOR_ACTIVITY;
       return {
         status: "on", text: "只核实你刚指出的那一个未确认事实；由你选择核实方式，再根据结果继续。",
-        guidance: { action: v.action, goal: goal.id, route: stall, cycle, sessionId },
+        guidance: { action, goal: goal.id, route: stall, cycle, sessionId },
       };
     }
     if (action === "rethink-stall") {
@@ -574,7 +613,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return {
         status: "on",
         text: "先别扩大范围或原样重试：还有哪个假设值得重新核实，或者有没有更直接、可验证的路？",
-        guidance: { action: v.action, goal: goal.id, route: stall, cycle, sessionId },
+        guidance: { action, goal: goal.id, route: stall, cycle, sessionId },
       };
     }
     if (!evidence(v.stall) || !before(goal.id, v.stall) || before(v.evidence, v.stall)) return VERIFY_SCOPE;
@@ -594,11 +633,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const focus = source && !source.partial && typeof v.focus === "string" && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(v.focus)
       && source.text.split(/[^A-Za-z0-9_.@/\\-]+/).includes(v.focus) ? v.focus : undefined;
     // Restate only a complete, explicit user clause; ambiguous wording falls back to verification.
-    const clauses = !view.partialGoals && goal && boundary && !before(boundary.id, goal.id) && before(boundary.id, source?.id ?? boundary.id)
+    const clauses = !view.partialGoals && goal && boundary && before(boundary.id, source?.id ?? boundary.id)
       ? boundary.text.split(/[。！？；\n]/).map(s => s.trim()) : [];
     const projectOnly = v.limit === "project-only" && clauses.some(s => /^(?:(?:这次|本次)\s*)?(?:(?:请|必须)\s*)?(?:只|仅)(?:能|允许)?在(?:当前|本)项目(?:内|中)(?:完成|解决|修改|改动)(?:这项任务|这个问题)?$/.test(s)
       || /^(?:keep (?:this task|all changes) (?:inside|within) (?:this|the current) project|(?:only|exclusively) work (?:inside|within) (?:this|the current) project)\.?$/i.test(s));
-    const excluded = v.limit === "excluded-object" && focus && clauses.some(s => {
+    const excluded = v.limit === "excluded-object" && goal && boundary && !before(boundary.id, goal.id) && focus && clauses.some(s => {
       const matches = s.match(/^(?:请)?(?:不要|别|不得)(?:动|修改|改动)\s*([A-Za-z][A-Za-z0-9]{0,23})$|^([A-Za-z][A-Za-z0-9]{0,23})\s*(?:与(?:本次|此次)(?:任务|需求|问题)无关|不属于(?:本次|此次)(?:任务|需求|问题))$/);
       return matches && (matches[1] ?? matches[2]) === focus;
     });
@@ -648,7 +687,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         || withoutSeparator(delivery.quote) === withoutSeparator(validation.quote) || overlaps(delivery, validation)
         || used.some(c => overlaps(c, validation))) return verify;
       const anchor = check.anchor;
-      if (!related(anchor, requirement.quote, delivery.quote)) return verify;
+      if (!related(anchor, requirement.quote, delivery.quote) || compoundRequirement(requirement.quote, anchor)) return verify;
       const validationRow = row(validation.id, "assistant")!;
       const contextual = !related(anchor, validation.quote);
       if (contextual && !adjacentValidation(validationRow, delivery, validation, anchor, requirement.quote)) return verify;
@@ -660,7 +699,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (requested.some(({ count }) => !accepted.includes(count))) return verify;
       const contrary = (s: string) => acceptanceFailure.test(s) || /未完成|未实现|回归|regression/i.test(s);
       const contraryInSentence = (ref: ProofCitation) => proofSpans(row(ref.id, "assistant")!.text)
-        .some(p => p.start <= ref.start && p.end >= ref.end && contrary(p.quote));
+        .some(p => p.start <= ref.start && p.end >= ref.end && (contrary(p.quote) || plannedAcceptance.test(p.quote)));
       if (contraryInSentence(delivery) || contraryInSentence(validation)
         || (contextual && proofSpans(validationRow.text).some(p => contrary(p.quote))) || laterProof(validation, validation.end, ({ quote }) =>
         (related(anchor, quote) || ((contextual || requested.length > 0) && /样例|标题|标签|验收|\bsamples?\b/i.test(quote))) && contrary(quote))) return verify;
@@ -675,11 +714,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const step = item.kind === "step" && /^(?:请)?先(?:看|查|了解)|^(?:first |start by )(?:look|read|check|inspect)\b/i.test(requirement.quote)
         && !/交付|验收|必须|只在|不要|deliver|acceptance|must|only|do not/i.test(requirement.quote);
       // Replacing a delivery does not lift another requirement in the same message.
-      const canceledObject = goal.text.match(/(?:^|[。；\n])\s*(?:取消\s*([^。；，,]+)|([^。；，,]+?)(?:不做了|不再做))\s*[,，]?\s*(?:改成|改为|改做)/)?.slice(1).find(Boolean)?.trim()
-        ?? goal.text.match(/^(?:cancel|drop|stop working on)\s+(.+?)\s*[,;]?\s+(?:instead|replace|switch)\b/im)?.[1]?.trim();
       const obsolete = item.kind === "replaced" && replacement && requirement.id === replaced.id && !!canceledObject
         && requirement.quote.toLowerCase().includes(canceledObject.toLowerCase())
-        && !/不得|禁止|不要|必须|只在|仅限|授权|允许|验收|\b(?:never|do not|must|only|authoriz|allowed|acceptance)/i.test(requirement.quote);
+        && !/不得|禁止|不要|别\s*(?:改|动|删|碰|做)|必须|只在|仅限|授权|允许|验收|\b(?:never|do not|must|only|authoriz|allowed|acceptance)/i.test(requirement.quote);
       const permission = item.kind === "permission" && /^(?:已授权|明确允许|允许|可以|you may |i authorize )/i.test(requirement.quote)
         && !/但是|必须|需要|务必|仅限|不要|不得|验收|请(?:同时|先|再)|\b(?:but|must|required|only if|acceptance|please|do not)\b/i.test(requirement.quote);
       if (!step && !obsolete && !permission) return verify;
@@ -779,7 +816,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const unfinished = (s: string) => independentWork(s)
       || /(?:仍有|尚有|还有|新增|剩余).{0,30}独立|独立.{0,24}(?:未做|待做|没做|要做|未完成|待验证|未验证|重新打开)|independent .{0,40}(?:still open|reopened|not (?:done|complete))/i.test(s)
       || (/样例|样本|\b(?:sample|fixture)\b/i.test(s) && (acceptanceFailure.test(s) || /还没有验证|没验证|还没核验|未核验|not yet verified/i.test(s)));
-    if (canWork(latest) || laterProof(exhausted, exhausted.end, p => unfinished(p.quote))) return verify;
+    const untestedAlternative = (s: string) => /替代(?:路线|办法|方案|服务)|备用|旁路|\b(?:fallback|alternative|backup)\b/i.test(s)
+      && /(?:尚未|还未|仍未|还没|未曾|没有|待|仍需)(?:实际)?(?:核查|验证|测试|尝试|试过)|\b(?:not (?:yet )?(?:checked|verified|tested|tried)|untested|(?:still )?(?:need|needs) to (?:check|test|try)|(?:next|remaining) (?:approved )?(?:fallback|alternative) to (?:check|test|try))\b/i.test(s);
+    if (canWork(latest) || clauses(latest.text).some(untestedAlternative) || laterProof(exhausted, exhausted.end, p => unfinished(p.quote))) return verify;
     const reopened = (s: string) => (hasSoftwareFallback && /软签名(?:通过|成功)/.test(s))
       || ((related(anchor, s) || (hasSoftwareFallback && /软签名/.test(s)))
         && /已(?:经)?(?:重新)?(?:上线|接通|可用|获准|通过|成功|恢复)|现已|已可|(?:复验|复测|验证|验收|测试)(?:已)?通过|不再(?:需要|依赖)|\b(?:now (?:available|online|authorized|possible|works)|no longer required|passed|succeeded)\b/i.test(s));
