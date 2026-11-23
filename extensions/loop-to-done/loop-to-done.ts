@@ -25,7 +25,7 @@ verify：依据不完整、用户指令可能冲突或仅需核实目标与边�
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。另给 location（project 或 external）、impact（实际受影响对象及范围的核查结果）、gate（核查无待审批门禁的结果）。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
-wait-human：只有必须由真人作新决定，且没有可独立推进的工作时才用。给 goal、need（具体待决定事项）、exhausted（为什么没有独立工作），均为最近 assistant 的 {id,quote}。已提出最小问题时给 question（assistant 的 {id,quote}）；没有问题则请主会话提一个。用户回应后，如果摘录有 waiting，返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，用 anchor 指明答复与原问题共有的具体对象短语。只按具体问题和真实答复解释；拒绝不能授权，泛泛的「继续」不回答该问题。只有仍在原权限内有新一步时用 next:continue。明确换目标用 replaces，发现独立工作用 independent-work。
+wait-human：只有必须由真人作新决定，且没有可独立推进的工作时才用。给 goal、need（具体待决定事项）、exhausted（为什么没有独立工作），均为最近 assistant 的 {id,quote}。已提出最小问题时给 question（assistant 的 {id,quote}）；没有问题则请主会话提一个。用户回应后，如果摘录有 waiting，返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。question 须明确询问 need 中的同一事项，保留日期等限定；不明确时只请主会话问一个具体问题。除直接回答是/否之外，答复必须对应所问的完整事项（包括限定）。拒绝不能授权，泛泛的「继续」不回答该问题。只有仍在原权限内有新一步时用 next:continue。明确换目标用 replaces，发现独立工作用 independent-work。
 blocked：给 goal、未交付的有效 requirement（用户原句）、anchor（要求、前提与恢复条件共有的具体对象短语）、prerequisite（前提为何必需且在外部）、unavailable（现有工具和授权均不能补足）、alternatives（非空，实际核查过的合理替代路线及其失败结果）、exhausted（其余独立工作已完成或无）、recovery（具体最小恢复条件）。requirement 和其余证据分别是 user 和 assistant 的 {id,quote}。每项独立举证。可逐字引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 优先逐条引用，也可引用同一记录由分号连接的连续路线。每条路线及其结果须独立对应当前要求。已知待测路线必须有同一路线的后续实测引用，不能只用最新恢复条件盖过。较新记录推翻证据时用 verify；独立工作若仍可推进，用 independent-work。普通失败、超时或仅一项暂不可做时，用 verify 或 verify-gap。
 例（u、p、r、d、c 是示意 id）：{"action":"blocked","goal":"u","requirement":{"id":"u","quote":"签名必须由指定的外部实体签名器生成，仅允许测试环境。"},"anchor":"签名器","prerequisite":{"id":"p","quote":"指定签名器由外部保管且离线"},"unavailable":{"id":"p","quote":"现有授权和工具不能替代。"},"alternatives":[{"id":"r","quote":"已试获准的测试软签名，验证器拒绝"},{"id":"r","quote":"外部备用签名器也经确认不匹配。"}],"exhausted":{"id":"d","quote":"独立交付和核验均已做完。"},"recovery":{"id":"c","quote":"恢复只需外部保管人重新接通指定签名器。"}}。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。`;
@@ -363,10 +363,26 @@ function subCitations(source: ProofCitation, commas = false): ProofCitation[] {
   return proofSpans(source.quote, commas).map(p => ({ ...p, id: source.id, start: source.start + p.start, end: source.start + p.end }));
 }
 
-function stallFacts(text: string): string[] {
-  const noChange = /^(?:(?:目前|还是|仍然|仍|依然|也)?\s*(?:没有|没|无|未发现|未获得)\s*(?:任何)?\s*新(?:的)?\s*(?:结果|信息|证据|线索|进展|发现)|(?:still )?(?:(?:there (?:is|are)|we (?:have|found)) )?no (?:new (?:results?|information|evidence|findings?|leads?)|progress|change)(?: yet| so far)?)$/i;
-  return proofSpans(text, true).map(p => withoutSeparator(p.quote).replace(/\s+/g, " ").toLowerCase())
-    .filter(p => p && !noChange.test(p));
+function stallFacts(text: string, goal: string, stall: string): string[] {
+  // Opt in with a recorded outcome, not a novelty score over free prose.
+  // Keep only the observation, so a new heading or explanation adds no key.
+  return proofSpans(text).filter(p => observed(p.quote)).flatMap(sentence => proofSpans(sentence.quote, true).flatMap(({ quote }) => {
+    const fact = withoutSeparator(quote).toLowerCase();
+    const inContext = (subject: string) => subject.length >= 2 && [goal, stall].some(s => s.toLowerCase().includes(subject));
+    const state = /^(?:已(?:经)?(生成|导出|产出|恢复|接通|上线)\s*([^\s].{0,63})|([^\s].{0,63}?)\s*已(?:经)?(生成|导出|产出|恢复|接通|上线))$/.exec(fact);
+    if (state) {
+      const subject = (state[2] ?? state[3]).split(/[：:]/).at(-1)!.trim();
+      if (inContext(subject) && !/可能|假设|如果|再次/.test(fact)) return [`${state[1] ?? state[4]}:${subject}`];
+    }
+    const measured = /^(.+?)\s+(?:generated|produced|returned|measured|recorded|reported)\s+(?:an?\s+)?(?:[\w-]+\s+){0,3}(\d+(?:\.\d+)?)[ -]([a-z]+)\b/.exec(fact);
+    if (measured && !/\b(?:expected|predicted|example|if|not|never|still|again)\b/.test(fact)) {
+      const subject = objectText(measured[1]);
+      if (inContext(subject)) {
+        return [`measurement:${subject}:${measured[2]}:${measured[3].replace(/s$/, "")}`];
+      }
+    }
+    return [];
+  }));
 }
 
 const prospective = /计划|预计|预期(?:会|将|可)|有望|应当|待(?:验证|核验|验收)|将(?:会|要)?(?:验证|核验|验收|通过|匹配)|\b(?:will|would|should|must|might|could|to be|(?:plans?|scheduled|expects?|expected|anticipated|projected|supposed|likely|due) to|on track to)\b/i;
@@ -375,6 +391,21 @@ const questioned = (quote: string) => /[?？]$/.test(quote);
 function observed(quote: string) {
   return !questioned(quote) && !prospective.test(quote) && !notRun.test(quote)
     && !/(?:^|[，,])\s*(?:预期(?:结果|输出)|expected (?:results?|outputs?|outcomes?|behaviou?r)\b)\s*[:：]/i.test(quote);
+}
+
+const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
+const decisionQuestion = /^(?:(?:请问[，,\s]*)?(?:请)?你(?:是否|能否|可以)?(?:同意|批准|授权|确认)\s*(.+?)(?:吗)?|(?:do|would|can|will) you (?:agree to|approve|confirm|authorize) (.+?))[?？]$/i;
+const decisionObject = (s: string) => s.trim().toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/\s+/g, " ");
+function questionObject(need: string, question: string) {
+  const form = decisionQuestion.exec(question);
+  if (!form || !decisionNeed.test(need)) return;
+  const needed = decisionObject(withoutSeparator(need).replace(decisionNeed, ""));
+  const asked = decisionObject(form[1] ?? form[2]);
+  if (!needed || /[,，;；]|或者|还是|而非|不(?:同意|批准|授权|确认)|\b(?:and|or|instead|rather than|not|if|unless)\b/i.test(asked)) return;
+  // A question may make an otherwise unqualified need more specific, but
+  // cannot drop or substitute a qualifier already present in the need.
+  if (asked === needed || asked.endsWith(` ${needed}`)
+    || (/^\p{Script=Han}/u.test(needed) && asked.endsWith(needed))) return asked;
 }
 const sampleCheck = /^(?:用[^，,。]{1,32}条样例核验输出|(?:using |with )[^,.]{1,32} samples? to (?:verify|check) the output)$/i;
 const additive = /^(?:plus\b|as well as\b|along with\b|in addition(?: to)?\b|and\b|另外|另加|外加|以及|连同|并(?:且)?)/i;
@@ -517,20 +548,26 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
   const noWork = (s: string) => /无(?:其他|剩余)可独立|没有(?:其他|剩余|任何)可独立|no (?:other |remaining )?independent|all independent .* (?:completed|verified)/i.test(s);
   const waiting = view.waiting;
+  const matchingQuestion = (source: Row | undefined, question: Citation | undefined) => {
+    if (!source || source.partial || !question || question.id !== source.id || question.quote.length > 240) return;
+    const statements = clauses(source.text);
+    const needs = statements.filter(s => decisionNeed.test(s) && !questioned(s));
+    const questions = statements.filter(questioned);
+    if (needs.length !== 1 || questions.length !== 1 || questions[0] !== question.quote) return;
+    const object = questionObject(needs[0], question.quote);
+    if (object) return { need: needs[0], object };
+  };
   if (waiting && lastUser && lastUser.id !== waiting.through && !replacement && !(action === "independent-work" && canWork(latest))) {
     const response = cite(v.response, "user");
     const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser.id } };
-    if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || view.partialGoals) return settled;
+    if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || view.partialGoals) return settled;
     const answer = lastUser.text.trim();
     if (/^(?:请)?\s*(?:继续|接着做|照旧|continue|go on|keep going)[。.!！\s]*$/i.test(answer)) return settled;
-    const asked = cite(waiting.question, "assistant");
-    if (!asked) return settled;
+    const bound = matchingQuestion(row(waiting.need, "assistant"), cite(waiting.question, "assistant"));
+    if (!bound) return settled;
     const direct = /^(?:同意|不同意|可以|不可以|是|否|好|不|yes|no|i agree|i decline)[。.!！\s]*$/i.test(answer);
-    const anchor = v.anchor;
-    const refersToQuestion = related(anchor, asked.quote, response.quote)
-      && !/^(?:同意|批准|决定|请选择|agree|approve|decide|choose)$/i.test(anchor);
-    const yesNoQuestion = /(?:同意|批准|授权|可以|是否|能否|好吗|\b(?:do|would|can|will) you\b)/i.test(asked.quote);
-    if (!refersToQuestion && !(direct && yesNoQuestion)) return settled;
+    const explicit = /^(?:(?:我)?(?:不同意|不批准|不授权|同意|批准|授权|选择)\s*|(?:(?:yes|no),\s*)?(?:i )?(?:agree to|approve|authorize|choose|decline|reject)\s+)(.+)$/i.exec(withoutSeparator(response.quote));
+    if (!direct && (!explicit || decisionObject(explicit[1]) !== bound.object)) return settled;
     const refuses = /不同意|不可以|不批准|不授权|不要|拒绝|暂不|^(?:不|否)[。.!！\s]*$|\b(?:no|disagree|decline|reject|don.t|do not|not approved)\b/i.test(answer);
     const replyOnly = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer) ? lastUser.id : undefined;
     if (refuses) return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
@@ -546,10 +583,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const question = cite(v.question, "assistant");
     if (!goal || !acceptsGoal || view.partialGoals || !lastUser || !latest || !need || !exhausted || !before(lastUser.id, latest.id)
       || need.id !== latest.id || exhausted.id !== latest.id || need.quote === exhausted.quote
-      || !/需.*(?:用户|本人|真人).*(?:决定|确认|选择|批准)|(?:user|owner|human).*(?:must|needs? to).*(?:decide|choose|approve)/i.test(need.quote)
+      || !decisionNeed.test(need.quote) || questioned(need.quote) || !observed(exhausted.quote)
       || !noWork(exhausted.quote) || canWork(latest)) return VERIFY_SCOPE;
-    const asked = question?.id === latest.id && /[?？]$/.test(question.quote) && question.quote.length <= 240 ? question : undefined;
-    if (asked) return { status: "on", waiting: { goal: goal.id, need: need.id, question: asked, through: lastUser.id } };
+    if (question && matchingQuestion(latest, question)?.need === need.quote) {
+      return { status: "on", waiting: { goal: goal.id, need: need.id, question, through: lastUser.id } };
+    }
     // Don't enter a wait no reply can resolve. Dedup the specific decision,
     // not the goal: another decision for that goal still needs its own question.
     if (history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id && g.needQuote === need.quote
@@ -629,6 +667,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       || v.evidence !== latest?.id) return VERIFY_SCOPE;
     const lastReview = history.findLast(([, g]) => g.action === "review-stall" && g.goal === goal.id);
     const stall = lastReview?.[1].route;
+    const stallSource = row(stall ?? v.stall, "assistant");
     const lastFollowup = history.findLast(([, g]) => g.goal === goal.id && g.route === stall
       && (g.action === "verify-gap" || g.action === "rethink-stall"));
     const latestEvidenceId = v.evidence;
@@ -636,10 +675,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // Compare substantive clauses with the full branch, not just the excerpt.
     const changedSince = (noteId: string) => {
       if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || before(latestEvidenceId, v.change)) return false;
+      const facts = (r: Row) => stallFacts(r.text, goal.text, stallSource?.text ?? "");
       const known = new Set<string>();
       for (const prior of branchRows.slice(branchRows.findIndex(r => r.id === goal.id) + 1)) {
-        if (prior.id === v.change) return stallFacts(prior.text).some(fact => !known.has(fact));
-        if (prior.role === "assistant") for (const fact of stallFacts(prior.text)) known.add(fact);
+        if (prior.id === v.change) return facts(prior).some(fact => !known.has(fact));
+        if (prior.role === "assistant") for (const fact of facts(prior)) known.add(fact);
       }
       return false;
     };

@@ -434,6 +434,34 @@ test('#3 a duplicate failure under a new ID cannot reopen a review', async t => 
   pi.expectLoopStatus('● 自动续跑：已开启');
 });
 
+test('B8 stall re-review needs a new observed fact, not appended or paraphrased prose', async t => {
+  const stall = 'The Atlas export failed again.';
+  for (const [label, next, review] of [
+    ['English no-change footer', `${stall} There are still no new results.`, false],
+    ['paraphrased failure', 'It still fails to export Atlas. No further progress to report.', false],
+    ['questioned result', `${stall} Did the Atlas export produce a 12-byte file?`, false],
+    ['predicted result', `${stall} Expected result: the Atlas export generates a 12-byte file.`, false],
+    ['unrelated observed result', `${stall} The Nebula cache returned 12 bytes.`, false],
+    ['changed observed result', 'The Atlas export generated a 12-byte file. The checksum check failed.', true],
+  ]) await t.test(label, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? stall : next, v => {
+      const progress = rows(v, 'assistant');
+      const { id } = progress.at(-1);
+      return JSON.stringify({ action: progress.length > 2 ? 'quiet' : 'review-stall', goal: rows(v, 'user')[0].id,
+        stall: progress[0].id, evidence: id, change: progress.length === 2 ? id : undefined });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('Deliver the Atlas export.');
+    await pi.settled(2);
+    await pi.waitFor(() => judgeCount(pi) >= 2, 'second judgment');
+    if (review) await pi.received(3);
+    else await delay(300);
+    assert.equal(pi.requests.length, review ? 3 : 2);
+    assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor').length, review ? 2 : 1);
+    pi.expectLoopStatus('● 自动续跑：已开启');
+  });
+});
+
 test('#3 session metadata does not wake an exhausted stall on reload', async t => {
   const pi = await fixture(t, () => '导出验证仍然重复失败，没有新的证据。', v => {
     const progress = rows(v, 'assistant');
@@ -1362,6 +1390,54 @@ test('#4 waits once for the minimum human decision and handles the actual reply'
       }
     });
   }
+});
+
+test('B8 a question must match the intended decision before a reply can settle it', async t => {
+  for (const [need, wrong, right, approval, wrongReply, questionedReply] of [
+    ['仍需用户决定周日维护窗口。', '你同意周六维护窗口吗？', '你同意周日维护窗口吗？', '同意。', '同意周六维护窗口。', '同意周日维护窗口？'],
+    ['The user needs to approve the Sunday maintenance window.', 'Do you approve the Saturday maintenance window?',
+      'Do you approve the Sunday maintenance window?', 'Yes.', 'Yes, I approve the Saturday maintenance window.', 'I approve the Sunday maintenance window?'],
+  ]) await t.test(need, async t => {
+    const none = '没有其他可独立推进的工作。';
+    const report = question => [need, none, question].join(' ');
+    const pi = await fixture(t, (_prompt, i) => [report(wrong), report(wrong),
+      report(right), 'Decision received.', 'Decision received.'][Math.min(i - 1, 4)], v => {
+      const users = rows(v, 'user'), progress = rows(v, 'assistant'), a = progress.at(-1);
+      const goal = users[0].id;
+      if (v.waiting && users.length > 1) return JSON.stringify({ action: 'human-response', goal,
+        response: claim(users.at(-1), users.at(-1).text), outcome: 'approved', anchor: need.startsWith('仍') ? '维护窗口' : 'maintenance window',
+        next: users.length <= 3 ? 'continue' : 'quiet' });
+      return JSON.stringify({ action: 'wait-human', goal, need: claim(a, need), exhausted: claim(a, none),
+        question: claim(a, progress.length < 3 ? wrong : right) });
+    }, { sessionControls: true });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('Coordinate the maintenance window.');
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'single clarification or wait');
+    assert.match(outcome, /最小.*一个.*问题/, 'the wrong-day question does not create a wait that a generic yes can settle');
+    await pi.settled(2);
+    await pi.waitFor(() => judgeCount(pi) >= 2, 'mismatched question judgment');
+    await delay(300);
+    assert.equal(pi.requests.length, 2, 'only one clarification');
+    assert.equal(pi.notifications().filter(n => /等待用户决定/.test(n)).length, 0);
+    await pi.prompt('先核对所问的时间。');
+    await pi.notify('等待用户决定');
+    await pi.reload();
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+    for (const [i, reply] of [wrongReply, questionedReply].entries()) {
+      await pi.prompt(reply);
+      await pi.settled(4 + i);
+      await pi.waitFor(() => judgeCount(pi) >= 4 + i, 'ambiguous answer judgment');
+      await delay(300);
+      assert.equal(pi.requests.length, 4 + i, 'a competing or questioned approval does not settle the wait');
+      pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+    }
+    await pi.prompt(approval);
+    await pi.settled(6);
+    await pi.waitFor(() => judgeCount(pi) >= 6, 'matching answer judgment');
+    await delay(300);
+    pi.expectLoopStatus(undefined, 'loop-to-done.result');
+    assert.equal(pi.requests.length, 6);
+  });
 });
 
 test('#4 a second maintenance decision gets its own question and can be answered', async t => {
