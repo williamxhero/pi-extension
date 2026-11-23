@@ -325,13 +325,13 @@ type ProofSpan = { quote: string; start: number; end: number };
 type ProofCitation = Citation & ProofSpan;
 const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
 
-function proofSpans(text: string, commas = false): ProofSpan[] {
+function proofSpans(text: string, commas = false, base = 0): ProofSpan[] {
   const spans: ProofSpan[] = [];
   let offset = 0;
   const add = (end: number) => {
     const raw = text.slice(offset, end);
     const quote = raw.trim();
-    const start = offset + raw.length - raw.trimStart().length;
+    const start = base + offset + raw.length - raw.trimStart().length;
     if (quote) spans.push({ quote, start, end: start + quote.length });
     offset = end;
   };
@@ -344,8 +344,10 @@ function proofSpans(text: string, commas = false): ProofSpan[] {
 // source punctuation and position for duplicate and chronology checks.
 function proofCitation(source: Row, quote: string, grouped: boolean): ProofCitation | undefined {
   if (!quote || quote !== quote.trim() || source.partial) return;
-  const parts = proofSpans(source.text, true);
   const reports = source.role === "assistant" ? actualSpans(source.text) : undefined;
+  const parts = reports
+    ? reports.flatMap(p => proofSpans(p.quote, true, p.start))
+    : proofSpans(source.text, true);
   let found: ProofCitation | undefined;
   for (const { start } of parts) {
     if (!source.text.startsWith(quote, start)) continue;
@@ -440,48 +442,74 @@ function observed(quote: string) {
 function actualSpans(text: string): ProofSpan[] {
   const spans: ProofSpan[] = [];
   let expected = false;
-  let exampleLevel: number | undefined;
-  let fence: { marker: string; valid: boolean } | undefined;
-  for (const { 0: line, index: offset } of text.matchAll(/[^\n]+/g)) {
-    const trimmed = line.trim();
-    const atBlockIndent = !/^(?: {4}| *\t)/.test(line);
+  let example: { level?: number; next?: "fence" | "heading" } | undefined;
+  let fence: { marker: string; valid: boolean; boundsExample: boolean } | undefined;
+  for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    // Strip the line ending, not whitespace on the delimiter itself.
+    const line = raw.replace(/\r?\n$/, "");
     if (fence) {
-      const closing = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1];
-      if (fence.valid && closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) fence = undefined;
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (fence.valid && closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
+        if (fence.boundsExample && example) example.next = "heading";
+        fence = undefined;
+      }
       continue;
     }
-    // Do not infer the end of a fence inside a Markdown container from a
-    // bare delimiter. Without the container boundary, withhold the rest.
+    if (/^[ \t]*$/.test(line)) continue;
+    const trimmed = line.trim();
+    const atBlockIndent = /^ {0,3}\S/.test(line);
+    // Recognize probable containers for exclusion, not as evidence that a
+    // bare delimiter or a nested heading can end one.
     const prefix = /^(?:(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/.exec(trimmed)?.[0] ?? "";
-    const opening = /^(`{3,}|~{3,})(.*)$/.exec(trimmed.slice(prefix.length));
+    const markdown = trimmed.slice(prefix.length);
+    const opening = /^(`{3,}|~{3,})(.*)$/s.exec(markdown);
     if (opening) {
-      fence = { marker: opening[1], valid: /^ {0,3}[`~]/.test(line) && (opening[1][0] !== "`" || !opening[2].includes("`")) };
+      const valid = /^ {0,3}[`~]/.test(line) && (opening[1][0] !== "`" || !opening[2].includes("`"));
+      // A lone, verified outer fence immediately after a plain label can
+      // bound the example, but only if an independent actual heading follows.
+      fence = { marker: opening[1], valid, boundsExample: valid && line === line.trimStart() && example?.next === "fence" };
+      if (example) example.next = undefined;
       continue;
     }
-    const heading = atBlockIndent ? /^(#{1,6})[ \t]+(.+)$/.exec(trimmed) : null;
-    const level = heading?.[1].length;
-    if (exampleLevel !== undefined) {
-      // No reliable end to a plain example label; for an ATX section only
-      // a sibling or ancestor heading can leave it, never its subheadings.
-      if (level === undefined || level > exampleLevel) continue;
-      exampleLevel = undefined;
-    }
-    const content = heading ? heading[2].replace(/[ \t]+#+$/, "").trimEnd() : trimmed;
-    const label = /^([^:：]+)\s*[:：]\s*(.*)$/.exec(content);
+    const atx = /^(#{1,6})[ \t]+(.+)$/s.exec(markdown);
+    const heading = atBlockIndent && !prefix ? atx : undefined;
+    // Only a flush-left heading is an unambiguous example boundary here;
+    // indented headings can be continuations of list items.
+    const outerLevel = line.startsWith("#") ? heading?.[1].length : undefined;
+    const body = atx?.[2] ?? markdown;
+    const content = atx ? body.replace(/[ \t]+#+$/, "").trimEnd() : body;
+    const label = /^([^:：]+)[:：][ \t]*(.*)$/s.exec(content);
     const title = (label?.[1] ?? content).trimEnd();
-    if ((heading || label) && exampleTitle.test(title)) {
-      exampleLevel = level ?? 0;
+    const actual = atBlockIndent && !prefix && (heading || label) && actualTitle.test(title);
+    const actualBody = actual ? label?.[2] : undefined;
+    if (example) {
+      const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;
+      const afterFencedExample = example.next === "heading" && outerLevel !== undefined && actual;
+      if (!peer && !afterFencedExample) {
+        example.next = undefined;
+        continue;
+      }
+      example = undefined;
+    }
+    if ((atx || label) && exampleTitle.test(title)) {
+      example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
     }
-    if ((heading || label) && expectedTitle.test(title)) {
+    if (!prefix && (heading || label) && expectedTitle.test(title)) {
       if (heading || !label?.[2]) expected = true;
       continue;
     }
-    if (atBlockIndent && (heading || label) && !label?.[2] && actualTitle.test(title)) {
+    if (actual) {
       expected = false;
+      if (actualBody) {
+        const indent = line.length - line.trimStart().length;
+        const headingPrefix = markdown.length - body.length;
+        const labelPrefix = content.length - actualBody.length;
+        spans.push(...proofSpans(actualBody, false, offset + indent + headingPrefix + labelPrefix));
+      }
       continue;
     }
-    if (!expected) spans.push(...proofSpans(line).map(p => ({ ...p, start: p.start + offset, end: p.end + offset })));
+    if (!expected) spans.push(...proofSpans(line, false, offset));
   }
   return spans;
 }
@@ -588,20 +616,23 @@ function acceptedSampleCounts(quote: string) {
 const nonrepresentative = /(?:不具(?:有|备)?|没有|无|缺乏)代表性|\b(?:unrepresentative|non[- ]?representative|(?:not|never)\s+(?:(?:actually|fully|sufficiently|adequately|truly|all)\s+)*representative|no representative samples?|lack(?:ed|s)?\s+representativeness)\b/i;
 const completionRegression = /未完成|未实现|回归|regression/i;
 
+const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
+// Scope exemption is a full-assertion match, not a failure keyword at the
+// start of an open-ended predicate. Each allowed form keeps the known name
+// as its sole subject. Anything with an unparsed tail gets no exemption.
+const simpleSiblingFailure = [
+  /^(?: failed(?: (?:the|its) (?:first|repeat|fixture|acceptance) (?:check|test))?| (?:did not|does not) (?:pass|match)(?: the (?:acceptance fixture|fixture check))?)$/,
+  new RegExp(String.raw`^(?:(?:['’]s)? samples? (?:was|were|is|are) (?:not representative|${sampleQuality})| used ${sampleQuality} samples?)$`),
+  /^(?:的)?(?:(?:样例|样本|输出|验收|测试|验证|核验|校验|结果)(?:均|都|仍|已)*)?(?:失败|未通过|未验证|未交付|未完成|未实现|不匹配|与预期不一致|不具(?:有|备)?代表性|没有代表性|缺乏代表性)$/,
+];
+
 function contradictedObject(quote: string, siblings: string[]) {
+  if (questioned(quote)) return;
   const report = objectText(quote);
-  // Exclude another artifact only for a single, exact subject with a failure
-  // predicate. A shared prefix or a bare sample report does not settle scope.
-  if (/[,，、]|以及|并且|\b(?:and|or)\b/i.test(report)) return;
   const subjects = new Set(siblings.filter(name => {
     if (!report.startsWith(name)) return false;
-    const tail = report.slice(name.length);
-    if (/[:：]/.test(tail) || siblings.some(other => other !== name && tail.includes(other))) return false;
-    const boundary = /^(?:['’]s)?\s+(?:(?:samples?|checks?|tests?|results?|outputs?)\s+)?(?:(?:is|are|was|were|has|have|had|did|does|do)\s+)?/i.exec(tail)
-      ?? /^(?=\p{Script=Han})(?:的)?(?:(?:样例|样本|输出|验收|测试|验证|核验|校验|结果)(?:均|都|仍|已)*)*/u.exec(tail);
-    if (!boundary) return false;
-    const predicate = tail.slice(boundary[0].length);
-    return [acceptanceFailure, nonrepresentative, completionRegression].some(pattern => predicate.search(pattern) === 0);
+    const predicate = report.slice(name.length);
+    return simpleSiblingFailure.some(pattern => pattern.test(predicate));
   }));
   if (subjects.size === 1) return subjects.values().next().value;
 }

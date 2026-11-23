@@ -1038,6 +1038,53 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   });
 });
 
+test('B8 later reports preserve actual failures and exact sibling scope', async t => {
+  const goal = 'Deliver the Atlas export, using two representative samples to verify the output';
+  const sibling = 'plus the Atlas export audit log.';
+  const delivery = 'Delivered the Atlas export.';
+  const passed = 'The Atlas export passed two representative samples.';
+  const auditDelivery = 'Delivered the Atlas export audit log.';
+  const auditPassed = 'The Atlas export audit log matches the acceptance fixture.';
+  const failed = 'The Atlas export samples were not representative.';
+  for (const [name, report, valid, compound] of [
+    ['B8 context: an inline actual failure after expected text vetoes the pass',
+      'Expected result:\nThe Atlas export matches the fixture.\nActual result: The Atlas export failed the repeat check.', false, false],
+    ['B8 context: an independent actual failure after a fenced example vetoes the pass',
+      `Example report format:\n\`\`\`text\nSample output goes here.\n\`\`\`\n\n## Actual result\n${failed}`, false, false],
+    ['B8 context: an unbounded example actual label does not veto the pass',
+      `Example report format:\nActual result:\n${failed}`, true, false],
+    ['B8 scope: a sibling failure with a causal export finding vetoes the pass',
+      'The Atlas export audit log failed because the two samples used to verify the export were not representative.', false, true],
+    ['B8 scope: a sibling failure followed by a finding about both artifacts vetoes the pass',
+      'The Atlas export audit log failed its first check but the samples for both artifacts were not representative.', false, true],
+    ['B8 scope: a sample finding with unknown scope vetoes the pass',
+      'The audit log used nonrepresentative samples.', false, true],
+    ['B8 scope: a composite subject vetoes the pass',
+      'The Atlas export audit log and the export used nonrepresentative samples.', false, true],
+    ['B8 scope: using nonrepresentative samples for the exact sibling alone does not veto the pass',
+      'The Atlas export audit log used nonrepresentative samples.', true, true],
+    ['B8 scope: nonrepresentative samples belonging to the exact sibling alone do not veto the pass',
+      'The Atlas export audit log samples were not representative.', true, true],
+  ]) await t.test(name, async t => {
+    const requirement = goal + (compound ? ',' : '.');
+    const reports = [delivery + ' ' + passed, report, ...(compound ? [auditDelivery + ' ' + auditPassed] : [])];
+    const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking.', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > reports.length) return 'pause';
+      const checks = [{ requirement: claim(u, requirement), delivery: claim(a[0], delivery), validation: claim(a[0], passed), anchor: 'Atlas export' }];
+      if (compound) checks.push({ requirement: claim(u, sibling), delivery: claim(a[2], auditDelivery),
+        validation: claim(a[2], auditPassed), anchor: 'Atlas export audit log' });
+      return JSON.stringify({ action: 'completed', goal: u.id, checks });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(requirement + (compound ? ' ' + sibling : ''));
+    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+    assert.match(outcome, valid ? /已完成/ : /交付与验证/);
+    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
+  });
+});
+
 test('B8 expected and actual result sections keep their own evidence', async t => {
   const delivery = 'Delivered the Atlas export.';
   const expected = 'The Atlas export matches the acceptance fixture.';
@@ -1047,6 +1094,22 @@ test('B8 expected and actual result sections keep their own evidence', async t =
   const report = `${delivery}\nExpected result:\n${expected}`;
   for (const [name, source, cited, valid = false] of [
     ['a distinct actual heading makes its reported result available', `${report}\nActual result:\n${passed}`, passed, true],
+    ['B8 context: inline actual result after expected text is citable at its original position',
+      `${report}\r\nActual result:\t${expected}`, expected, true],
+    ['B8 context: failure after an inline actual pass still vetoes it', `${report}\nActual result: ${passed}\n${failed}`, passed],
+    ['B8 context: an earlier actual failure does not veto an inline repeat pass', `${report}\nActual result:\n${failed}\n## Actual result: ${passed}`, passed, true],
+    ['B8 context: fenced text does not duplicate the bounded actual result after it',
+      `${delivery}\nExample report format:\n\`\`\`text\nActual result: ${passed}\n\`\`\`\n\n## Actual result:\n${passed}`, passed, true],
+    ['B8 context: a fence nested beneath the Markdown example cannot release a subheading',
+      `${delivery}\n## Example report format\n\`\`\`text\nSample format.\n\`\`\`\n\n### Actual result\n${passed}`, passed],
+    ['B8 context: a list fence does not bound a plain example',
+      `${delivery}\nExample report format:\n- \`\`\`text\n  Sample format.\n\`\`\`\n\n## Actual result\n${passed}`, passed],
+    ['B8 context: a Markdown list example cannot prove an actual pass',
+      `${delivery}\n- Example report format:\n  ## Actual result\n  ${passed}`, passed],
+    ['B8 context: a fence after example prose does not bound the whole example',
+      `${delivery}\nExample report format:\nSample format.\n\`\`\`text\nSample output.\n\`\`\`\n\n## Actual result\n${passed}`, passed],
+    ['B8 context: an indented heading cannot bound a fenced example',
+      `${delivery}\nExample report format:\n\`\`\`text\nSample format.\n\`\`\`\n  ## Actual result\n  ${passed}`, passed],
     ['only the actual occurrence of identical text counts', `${report}\nActual result:\n${expected}`, expected, true],
     ['two actual occurrences are still ambiguous', `${report}\nActual result:\n${expected}\n${expected}`, expected],
     ['a later contradiction still vetoes the unique actual occurrence', `${report}\nActual result:\n${expected}\n${failed}`, expected],
@@ -1058,6 +1121,11 @@ test('B8 expected and actual result sections keep their own evidence', async t =
     ['a longer bare delimiter cannot prove closure of a list fence', `${delivery}\n- ~~~text\n  ~~~~\n  Actual result:\n  ${passed}`, passed],
     ...['~~~', '~~~`~', '````', '~~~~ extra'].map(marker =>
       [`invalid closer ${marker} cannot end a tilde fence`, `${report}\n~~~~text\n${marker}\nActual result:\n${passed}`, passed]),
+    ...[['~~~', '\u00a0', 'NBSP'], ['```', '\u00a0', 'NBSP'], ['~~~', '\u2003', 'em space']].map(([marker, trailing, space]) =>
+      [`B8 fence: ${space} after a longer ${marker} delimiter does not close the fence`,
+        `${delivery}\n${marker}text\n${marker + marker[0]}${trailing}\nActual result:\n${passed}\n${marker}`, passed]),
+    ['B8 fence: a longer backtick closer accepts space, tabs and CRLF',
+      [report.replaceAll('\n', '\r\n'), '```text', 'Actual result:', passed, '  ```` \t\t', 'Actual result:', passed].join('\r\n'), passed, true],
     ['a longer closer restores the surrounding section, not the heading inside', `${report}\n~~~text\nActual result:\n${passed}\n~~~~\n${expected}`, expected],
     ['real proof after an exact closer can equal text inside the fence', `${report}\n\`\`\`\`text\n\`\`\`\nActual result:\n${passed}\n\`\`\`\`\nActual result:\n${passed}`, passed, true],
     ['real proof after a longer tilde closer can equal text inside the fence', `${report}\n~~~text\nActual result:\n${passed}\n  ~~~~ \t\nActual result:\n${passed}`, passed, true],
