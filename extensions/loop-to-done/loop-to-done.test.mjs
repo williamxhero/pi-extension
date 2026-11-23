@@ -186,8 +186,7 @@ async function fixture(t, answer, judge, options = {}) {
 		await waitFor(() => events.slice(since).find(e => e.method === 'setStatus'
 			&& e.statusKey === 'loop-to-done' && e.statusText === '● 自动续跑：已开启'), 'enabled status after reload');
 	}
-	const expectLoopStatus = (statusText) => {
-		const key = /^[✓■]/.test(statusText) ? "loop-to-done.result" : "loop-to-done";
+	const expectLoopStatus = (statusText, key = /^[✓■]/.test(statusText) ? "loop-to-done.result" : "loop-to-done") => {
 		const status = events.findLast((event) => event.type === "extension_ui_request"
 			&& event.method === "setStatus" && event.statusKey === key);
 		assert.equal(status?.statusText, statusText);
@@ -196,7 +195,7 @@ async function fixture(t, answer, judge, options = {}) {
 	assert.ok(commands.includes("loop-to-done") && commands.includes("stop-loop-to-done"));
 	rpcReady = true;
 	const notifications = () => events.filter(e => e.method === 'notify').map(e => e.message);
-	return { requests, seen, rpc, prompt, notify, notifications, settled, received, expectLoopStatus, reload };
+	return { requests, seen, rpc, prompt, notify, notifications, settled, received, expectLoopStatus, reload, waitFor };
 }
 
 const rows = (v, role) => v.rows.filter(r => r.role === role);
@@ -778,6 +777,53 @@ test('#4 requires distinct delivery and acceptance evidence for all effective re
   assert.equal(notes.filter(e => /已完成。/.test(e.content)).length, 1);
 });
 
+test('#4 repair: completion requires a positive result tied to the delivered artifact', async t => {
+  const goal = '请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。';
+  const delivery = 'A 已交付无障碍清单。';
+  const contextual = '对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。';
+  const explicit = '无障碍清单的标题与标签均匹配预期。';
+  for (const [name, reports, validation, completed] of [
+    ['natural adjacent validation', [delivery + contextual], contextual, true],
+    ['explicit positive after an unrelated old failure', ['Nebula 缓存测试失败。', delivery + explicit], explicit, true],
+    ['不匹配', [delivery + '无障碍清单的标题与预期不匹配。'], '无障碍清单的标题与预期不匹配。', false],
+    ['does not match', [delivery + 'The title of 无障碍清单 does not match expectations.'], 'The title of 无障碍清单 does not match expectations.', false],
+    ['not all match', [delivery + '无障碍清单的标题与标签并非都匹配预期。'], '无障碍清单的标题与标签并非都匹配预期。', false],
+    ['cannot match', [delivery + '无障碍清单的标题无法与预期匹配。'], '无障碍清单的标题无法与预期匹配。', false],
+    ['competing subject in validation', [delivery + '对 Nebula 缓存的两条样例做了对照，标题与标签均匹配预期。'], '对 Nebula 缓存的两条样例做了对照，标题与标签均匹配预期。', false],
+    ['competing deliverable', ['A 已交付无障碍清单和测试日志。' + contextual], contextual, false],
+    ['intervening sentence', [delivery + '另查了 Nebula 缓存。' + contextual], contextual, false],
+    ['different assistant rows', [delivery, contextual], contextual, false],
+    ['later contradiction in the same row', [delivery + contextual + '第二条样例的标题后来复验不匹配。'], contextual, false],
+    ['later contradiction in another row', [delivery + explicit, '无障碍清单的标题复验不匹配。'], explicit, false],
+    ['unrelated success with a failed acceptance', ['Nebula 缓存测试通过。' + delivery + '无障碍清单的第二条样例仍未通过。'], 'Nebula 缓存测试通过。', false],
+  ]) await t.test(name, async t => {
+    const deliver = reports.join('').includes(delivery) ? delivery : 'A 已交付无障碍清单和测试日志。';
+    const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? '正在核实。', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > reports.length) return 503;
+      return JSON.stringify({ action: 'completed', goal: u.id, checks: [{ requirement: claim(u, goal),
+        delivery: claim(a.find(r => r.text.includes(deliver)), deliver),
+        validation: claim(a.find(r => r.text.includes(validation)), validation), anchor: '无障碍清单' }] });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+    if (!completed) {
+      assert.match(outcome, /交付与验证/);
+      pi.expectLoopStatus('● 自动续跑：已开启');
+      return;
+    }
+    assert.match(outcome, /已完成/);
+    pi.expectLoopStatus('✓ 自动续跑：已完成');
+    const log = await sessionLog(pi);
+    const requirementId = log.find(e => e.message?.role === 'user').id;
+    const evidence = log.findLast(e => e.message?.role === 'assistant').id;
+    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`[${requirementId} → ${evidence} / ${evidence}]`)));
+    assert.equal(pi.requests.length, reports.length, 'terminal note never triggers a main turn');
+  });
+});
+
 test('#4 replacing the delivery keeps old constraints that were never lifted', async t => {
   const old = '交付导出。不得更改生产配置。';
   const replacement = '导出不做了，改成交付审计。';
@@ -832,6 +878,59 @@ test('#4 a hard blocker needs specific evidence for every criterion and a recove
   assert.match(note?.content, /未交付要求.*外部前提.*工具与授权.*路线.*独立工作.*恢复条件/);
 });
 
+test('#4 repair: hard-block facts can span rows but must remain independent and current', async t => {
+  const requirement = '签名必须由指定的外部实体签名器生成，仅允许测试环境。';
+  const goal = '交付 A 的样例导出和可验证签名。' + requirement;
+  const exhausted = '独立交付和核验均已做完。';
+  const condition = '指定签名器由外部保管且离线，现有授权和工具不能替代。';
+  const tried = '已试获准的测试软签名，验证器拒绝；';
+  const checked = '外部备用签名器也经确认不匹配。';
+  const recovery = '恢复只需外部保管人重新接通指定签名器。';
+  const done = '两条样例均已实测准确，仍欠 A 的正式签名。' + exhausted;
+  const natural = [done, condition, tried + checked, recovery];
+  const retry = '已试了指定签名器，网络超时。';
+  const unsupported = '签名必须由外部持有人提供，持有人缺席。';
+  const repeatedFact = '现有工具和授权不能替代外部签名。';
+  for (const [name, reports, source, routes, blocked] of [
+    ['natural multi-row proof', natural, condition, [tried, checked], true],
+    ['independent work after exhaustion', [...natural.slice(0, 3), '第二条样例尚有独立的输出校验要做。', recovery], condition, [tried, checked], false],
+    ['independent verification reopened without the word independent', [...natural.slice(0, 3), '第二条样例的输出还没有验证。', recovery], condition, [tried, checked], false],
+    ['external prerequisite is now available', [...natural, '指定签名器已经重新接通。'], condition, [tried, checked], false],
+    ['an alternative subsequently succeeded', [...natural, '备用软签名复验通过。'], condition, [tried, checked], false],
+    ['one timeout without actual route results', [done, condition, retry, recovery], condition, [retry], false],
+    ['same citation duplicated as two routes', [done, condition, tried, recovery], condition, [tried, tried], false],
+    ['external absence alone does not establish unavailability', [done, unsupported, tried + checked, recovery], unsupported, [tried, checked], false],
+    ['cannot substitute is not evidence of an external prerequisite', [done, repeatedFact, tried + checked, recovery], repeatedFact, [tried, checked], false],
+    ['offline backup is not the specified prerequisite', [done, condition.replace('指定', '备用'), tried + checked, recovery], condition.replace('指定', '备用'), [tried, checked], false],
+    ['shared citation with unrelated tool limitations', [done, condition.replace('替代', '修复 Nebula 缓存'), tried + checked, recovery],
+      condition.replace('替代', '修复 Nebula 缓存'), [tried, checked], false],
+  ]) await t.test(name, async t => {
+    const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? '正在核实。', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > reports.length) return 503;
+      const cite = quote => claim(a.find(r => r.text.includes(quote)), quote);
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, requirement), anchor: '签名',
+        prerequisite: cite(source), unavailable: cite(source), alternatives: routes.map(cite), exhausted: cite(exhausted), recovery: cite(recovery) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'blocker or verification');
+    if (!blocked) {
+      assert.match(outcome, /交付与验证/);
+      pi.expectLoopStatus('● 自动续跑：已开启');
+      return;
+    }
+    assert.match(outcome, /硬阻塞/);
+    pi.expectLoopStatus('■ 自动续跑：硬阻塞');
+    const log = await sessionLog(pi);
+    const [u, doneRow, conditionRow, routesRow, recoveryRow] = log.filter(e => /^(user|assistant)$/.test(e.message?.role));
+    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(
+      `未交付要求：[${u.id}]；外部前提：[${conditionRow.id}]；现有工具与授权：[${conditionRow.id}]；路线结果：[${routesRow.id}]；无独立工作：[${doneRow.id}]；恢复条件：[${recoveryRow.id}]`)));
+    assert.equal(pi.requests.length, reports.length, 'terminal note never triggers a main turn');
+  });
+});
+
 test('#4 a resolved human decision stays authority context when the delivery is accepted', async t => {
   const need = '仍需用户决定维护窗口。';
   const none = '没有其他可独立推进的工作。';
@@ -875,6 +974,40 @@ test('#4 leaves an already asked question alone and continues independent work a
   await pi.prompt('/stop-loop-to-done', 'followUp');
   assert.match(pi.requests[2], /独立工作.*已有授权/);
   assert.doesNotMatch(pi.requests[2], /周六|同意|批准/);
+});
+
+test('#4 repair: waiting remains publicly visible on reopen and reload without asking again', async t => {
+  const question = '你同意周六维护窗口吗？';
+  const need = '仍需用户决定维护窗口。';
+  const none = '没有其他可独立推进的工作。';
+  const pi = await fixture(t, () => need + none + question, v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+    const response = rows(v, 'user').at(1);
+    if (response) return JSON.stringify({ action: 'human-response', goal: u.id, response: claim(response, response.text),
+      outcome: 'approved', next: 'quiet', anchor: '维护窗口' });
+    return JSON.stringify({ action: 'wait-human', goal: u.id, need: claim(a, need), exhausted: claim(a, none), question: claim(a, question) });
+  }, { sessionControls: true });
+  const wait = '● 自动续跑：等待用户决定';
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('协调维护窗口。');
+  await pi.notify('等待用户决定');
+  const file = (await pi.rpc('get_state')).sessionFile;
+  await pi.rpc('new_session');
+  pi.expectLoopStatus('○ 自动续跑：已关闭');
+  await pi.rpc('switch_session', { sessionPath: file });
+  pi.expectLoopStatus(wait, 'loop-to-done.result');
+  await pi.reload();
+  pi.expectLoopStatus(wait, 'loop-to-done.result');
+  await delay(250);
+  assert.equal(judgeCount(pi), 1, 'waiting does not poll on reopen or reload');
+  assert.equal(pi.requests.length, 1, 'waiting does not resend the question or trigger a turn');
+  assert.equal(pi.notifications().filter(n => /等待用户决定/.test(n)).length, 1, 'waiting notification was not replayed');
+  await pi.prompt('同意周六维护窗口。');
+  await pi.settled(2);
+  await delay(250);
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  assert.equal(pi.requests.length, 2);
 });
 
 test('#4 waits once for the minimum human decision and handles the actual reply', async t => {

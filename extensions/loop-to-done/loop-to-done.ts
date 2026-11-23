@@ -23,9 +23,9 @@ verify-gap：只剩一项具体事实待核实。给 goal、evidence（最近 as
 复盘已有可验证的新一步时用 continue；旁路已无必要时用 redirect；还有独立工作时用 independent-work。如果只剩一个未核实的外部前提，用 verify-gap，不把未证实的前提当成整体硬阻塞。没有可推进的事和有据可问的新问题时，用 quiet，不用 continue 催跑。
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）、location（project 或 external）、impact（实际受影响对象及范围的核查结果）、gate（核查无待审批门禁的结果）。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。grant、operation、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
-completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为原句或分句 {id,quote}，分别引用原用户要求、主会话实际交付或观察到的产物、独立的具体验收结果；anchor 是三者共有的具体对象短语（不是「任务」「完成」「通过」等泛词），仅用于核对，不出站。一条用户记录中的多个要求分别核对；同一证据对不能替多个要求验收。逐句覆盖有效要求及限制。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者必须有明确的用户替换消息并提供 replaces（旧目标 id）。不能排除有效的补充要求，缺引用或缺结果用 verify。旁支成功、未验收、「全部完成」、工具 returned 标记均不够。
+completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为原句或分句 {id,quote}，分别引用原用户要求、主会话实际交付或观察到的产物、独立的具体验收结果；anchor 是要求与交付共有的具体对象短语（不是「任务」「完成」「通过」等泛词），仅用于核对，不出站。验收也须明确指向该对象：同一条 assistant 记录中，若具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对，可以引用省略对象的验收原句。存在其它可能对象、否定结果或矛盾时用 verify。一条用户记录中的多个要求分别核对；同一证据对不能替多个要求验收。逐句覆盖有效要求及限制。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者必须有明确的用户替换消息并提供 replaces（旧目标 id）。不能排除有效的补充要求，缺引用或缺结果用 verify。旁支成功、未验收、「全部完成」、工具 returned 标记均不够。
 wait-human：只有必须由真人作新决定，且没有可独立推进的工作时才用。给 goal、need（具体待决定事项）、exhausted（为什么没有独立工作），均为最近 assistant 的 {id,quote}。已提出最小问题时给 question（assistant 的 {id,quote}）；没有问题则请主会话提一个。用户回应后，如果摘录有 waiting，返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，用 anchor 指明答复与原问题共有的具体对象短语。只按具体问题和真实答复解释；拒绝不能授权，泛泛的「继续」不回答该问题。只有仍在原权限内有新一步时用 next:continue。明确换目标用 replaces，发现独立工作用 independent-work。
-blocked：给 goal、未交付的有效 requirement（用户原句）、anchor（要求与前提共有的具体对象短语）、prerequisite（前提为何必需且在外部）、unavailable（现有工具和授权均不能补足）、alternatives（非空，实际核查过的合理替代路线及其失败原因/结果）、exhausted（其余独立工作已完成或无）、recovery（具体最小恢复条件）。requirement 和其余证据分别是 user 和 assistant 的 {id,quote}，每项独立举证，原句只用于核查。独立工作若仍可推进，用 independent-work。普通失败、超时或仅一项暂不可做时，用 verify 或 verify-gap。
+blocked：给 goal、未交付的有效 requirement（用户原句）、anchor（要求、前提、无法补足、替代路线和恢复条件共有的具体对象短语）、prerequisite（前提为何必需且在外部）、unavailable（现有工具和授权均不能补足）、alternatives（非空，实际核查过的合理替代路线及其失败原因/结果）、exhausted（其余独立工作已完成或无）、recovery（具体最小恢复条件）。requirement 和其余证据分别是 user 和 assistant 的 {id,quote}，每项独立举证，原句只用于核查。证据可来自不同记录；一句话若分别写出了必需的外部前提和现有工具与授权无法补足，两项可引同一句，不能用同一事实充当两项。较新记录推翻证据时用 verify；独立工作若仍可推进，用 independent-work。普通失败、超时或仅一项暂不可做时，用 verify 或 verify-gap。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。`;
 
 // ── Settings ────────────────────────────────────────────────────────────────
@@ -147,6 +147,7 @@ const CONTINUE: Decision = { status: "on", text: "请继续推进。" };
 const INDEPENDENT = "先推进并验证你已找到的独立工作，只在已有授权内行动；由你决定怎么做。";
 const VERIFY_SCOPE: Decision = { status: "on", text: "先核实这条路线是否为当前任务所需，以及用户允许做到哪里。" };
 const labels: Record<Status, string> = { stopped: "■ 自动续跑：手动停止", on: "● 自动续跑：已开启", off: "○ 自动续跑：已关闭", completed: "✓ 自动续跑：已完成", blocked: "■ 自动续跑：硬阻塞" };
+const waitingLabel = "● 自动续跑：等待用户决定";
 
 function restored(v: unknown, id: string): Status | undefined {
   if (!isRecord(v) || v.sessionId !== id) return;
@@ -283,7 +284,7 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     waiting,
     rows: rows.flatMap(r => selected.get(r.id) ?? []),
   };
-  return { view, cycle, sessionId, delivered, humanReplies };
+  return { view, cycle, sessionId, delivered, humanReplies, branchRows: rows };
 }
 
 // A failed request ends its run, so the newest assistant message tells whether that turn moved at all.
@@ -310,6 +311,20 @@ function clauses(text: string): string[] {
   return text.match(/[^。！？；;!?\n]+(?:[。！？；;!?]|$)/g)?.flatMap(part => part.trim().split(/(?<=\.)\s+/)).map(part => part.trim()).filter(Boolean) ?? [];
 }
 
+type Citation = { id: string; quote: string };
+const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
+
+function adjacentValidation(source: Row, delivery: Citation, validation: Citation, anchor: string, requirement: string) {
+  const parts = clauses(source.text);
+  const i = parts.indexOf(delivery.quote);
+  if (delivery.id !== validation.id || parts[i + 1] !== validation.quote
+    || parts.lastIndexOf(delivery.quote) !== i || parts.lastIndexOf(validation.quote) !== i + 1) return false;
+  const deliveredObject = /^(?:[\p{L}\p{N}_-]+\s+)?(?:已交付|已生成|已导出|已输出)\s*([^。！？；;.!?]+)[。.]?$/u.exec(delivery.quote)?.[1];
+  if (deliveredObject !== anchor || /[、，,与和及]|\b(?:and|or)\b/i.test(anchor)) return false;
+  const comparison = /^对(?:含[^，。！？；;.!?:：\dA-Za-z]{1,16}的)?([一二两三四五六七八九十\d]+条样例)(?:做了|进行了)(?:对照|比对)[，,](?:标题|标签|字段|输出|内容)(?:(?:与|和|、)(?:标题|标签|字段|输出|内容))*(?:均|都)?(?:匹配预期|符合预期|与预期一致)[。.]?$/.exec(validation.quote);
+  return !!comparison && requirement.includes(comparison[1]);
+}
+
 function hasRepeatedActionKey(json: string): boolean {
   // JSON.parse has already checked the syntax, but it silently keeps only the
   // last value for duplicate keys. Count the two protocol keys at the top level.
@@ -328,7 +343,7 @@ function hasRepeatedActionKey(json: string): boolean {
   return false;
 }
 
-function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies }: ReturnType<typeof snapshot>): Decision {
+function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies, branchRows }: ReturnType<typeof snapshot>): Decision {
   const json = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
   const v: unknown = JSON.parse(json);
   if (!isRecord(v) || hasRepeatedActionKey(json)) throw Error("invalid supervisor action");
@@ -348,12 +363,19 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     return !!source && !source.partial && !/^(全部完成|已完成|done)[。.!！]?$/i.test(source.text.trim());
   };
   // Exact source clauses are input-only. Never interpolate model-provided quotes into a note.
-  const cite = (ref: unknown, role: "user" | "assistant") => {
+  const cite = (ref: unknown, role: "user" | "assistant"): Citation | undefined => {
     if (!isRecord(ref) || typeof ref.quote !== "string") return;
     const source = row(ref.id, role);
     if (!source || source.partial || !clauses(source.text).includes(ref.quote)) return;
     return { id: source.id, quote: ref.quote };
   };
+  // Check later facts locally, including rows omitted by the judge's wire budget.
+  const laterAssistantClauses = (ref: Citation) => branchRows.slice(branchRows.findIndex(r => r.id === ref.id))
+    .filter(r => r.role === "assistant").flatMap(r => {
+      if (r.partial) return [undefined];
+      const parts = clauses(r.text);
+      return r.id === ref.id ? parts.slice(parts.indexOf(ref.quote) + 1) : parts;
+    });
   const goal = row(v.goal, "user");
   const history = [...delivered];
   const active = history.at(-1)?.[1].goal;
@@ -547,14 +569,16 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (!requirement || !delivery || !validation || !before(requirement.id, delivery.id) || !before(requirement.id, validation.id)
         || delivery.quote === validation.quote || used.has(key(validation))) return verify;
       const anchor = check.anchor;
-      if (!related(anchor, requirement.quote, delivery.quote, validation.quote)) return verify;
+      if (!related(anchor, requirement.quote, delivery.quote)) return verify;
+      const validationRow = row(validation.id, "assistant")!;
+      const contextual = !related(anchor, validation.quote);
+      if (contextual && !adjacentValidation(validationRow, delivery, validation, anchor, requirement.quote)) return verify;
       if (!/交付|实现|生成|导出为|已提供|产物|已输出|保持|未改动|delivered|implemented|created|generated|produced|artifact|unchanged/i.test(delivery.quote)
-        || !/通过|一致|符合|匹配|应为|返回|确认|\d+\s*\/\s*\d+|pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed/i.test(validation.quote)
-        || /未通过|尚未|未验证|失败|待验证|未交付|不能确认|无法确认|not (?:passed|verified|delivered)|fail(?:ed|ure)?|pending/i.test(delivery.quote + " " + validation.quote)) return verify;
-      const fresh = view.rows.filter(r => r.role === "assistant" && (r.id === validation.id || before(validation.id, r.id)));
-      const contrary = /失败|未通过|未完成|未实现|未验证|待验证|尚未|回归|fail(?:ed|ure)?|not (?:passed|verified|delivered)|regression|pending/i;
-      if (fresh.some(r => r.partial || (r.id === validation.id ? clauses(r.text).slice(clauses(r.text).lastIndexOf(validation.quote) + 1) : clauses(r.text))
-        .some(s => related(anchor, s) && contrary.test(s)))) return verify;
+        || !/通过|一致|符合|匹配|应为|返回|确认|\d+\s*\/\s*\d+|\b(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.test(validation.quote)
+        || acceptanceFailure.test(delivery.quote + " " + validation.quote)) return verify;
+      const contrary = (s: string) => acceptanceFailure.test(s) || /未完成|未实现|回归|regression/i.test(s);
+      if ((contextual && clauses(validationRow.text).some(contrary)) || laterAssistantClauses(validation).some(s => s === undefined
+        || ((related(anchor, s) || contextual && /样例|标题|标签|验收/.test(s)) && contrary(s)))) return verify;
       covered.add(key(requirement)); used.add(key(validation));
       links.push(`[${requirement.id} → ${delivery.id} / ${validation.id}]`);
     }
@@ -591,21 +615,44 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (!goal || !acceptsGoal || !requirement || view.partialGoals || !latestUser || !latest || latest.partial
       || (replacement && requirement.id === replaced.id)
       || !prerequisite || !unavailable || !exhausted || !recovery || !alternatives.length) return verify;
-    const reports = [prerequisite, unavailable, exhausted, recovery, ...alternatives];
-    if (!reports.every(c => c && before(latestUser.id, c.id)) || exhausted.id !== latest.id
-      || new Set(reports.map(c => c?.quote)).size !== reports.length) return verify;
+    const sharedCondition = prerequisite.id === unavailable.id && prerequisite.quote === unavailable.quote;
+    const reports = [prerequisite, ...(sharedCondition ? [] : [unavailable]), exhausted, recovery, ...alternatives];
+    if (!reports.every(c => c && before(latestUser.id, c.id)) || new Set(reports.map(c => c?.quote)).size !== reports.length) return verify;
     const anchor = v.anchor;
-    if (!related(anchor, requirement.quote, prerequisite.quote, unavailable.quote, recovery.quote)
-      || !/必须|必需|required|must/i.test(prerequisite.quote)
-      || !/外部|缺席|持有人|不在场|external|absent|holder|offline hardware/i.test(prerequisite.quote)
-      || !/工具|tools?/i.test(unavailable.quote) || !/授权|权限|permission|authori[sz]/i.test(unavailable.quote)
-      || !/不能|无法|不足|cannot|can't|unable|lack/i.test(unavailable.quote)
-      || !alternatives.every(c => c && related(anchor, c.quote) && /核查|测试|试过|checked|tested|tried/i.test(c.quote)
-        && /拒绝|不支持|不能|无法|不满足|不接受|rejected|unsupported|cannot|incompatible|denied/i.test(c.quote))
-      || !noWork(exhausted.quote)
-      || !/恢复条件|(?:拿到|收到).*后|resume (?:when|once|after)|unblock(?:s|ed)? (?:when|by|once)/i.test(recovery.quote)
+    if (!related(anchor, requirement.quote, prerequisite.quote, unavailable.quote, recovery.quote)) return verify;
+    const required = /必须|必需|只能由|\brequired\b|\bmust\b/i;
+    const external = /外部|缺席|持有人|不在场|external|absent|holder|offline hardware/i;
+    const absent = /离线|缺席|不在场|未接通|\b(?:offline|absent|unavailable)\b/i;
+    const specified = /指定(?:的)?(?:外部实体|外部)?|\bdesignated\s+(?:external\s+)?/i;
+    const specifiedObject = requirement.quote.split(specified)[1]?.split(/生成|提供|签发|[，,。]|\s+to\b/i)[0].trim();
+    const externalFact = (s: string) => related(anchor, s) && external.test(s) && (required.test(s)
+      || (required.test(requirement.quote) && absent.test(s) && !!specifiedObject
+        && s.toLowerCase().split(specified)[1]?.startsWith(specifiedObject.toLowerCase())));
+    const unavailableFact = (s: string) => /工具|tools?/i.test(s) && /授权|权限|permission|authori[sz]/i.test(s)
+      && /不能|无法|不足|cannot|can't|unable|lack/i.test(s);
+    if (sharedCondition) {
+      const [externalPart, toolPart, ...otherParts] = prerequisite.quote.split(/[,，]/);
+      if (!toolPart || otherParts.length || !externalFact(externalPart) || !unavailableFact(toolPart)
+        || !(related(anchor, toolPart) || /(?:不能|无法)(?:替代|取代|补足)[。.]?$|\b(?:cannot|can't) (?:substitute|replace)(?: it)?[.]?$/i.test(toolPart.trim()))) return verify;
+    } else if (!externalFact(prerequisite.quote) || !unavailableFact(unavailable.quote)) return verify;
+    if (!alternatives.every(c => c && related(anchor, c.quote) && /核查|测试|试过|已试|经确认|checked|tested|tried/i.test(c.quote)
+      && /拒绝|不支持|不能|无法|不满足|不接受|不匹配|rejected|unsupported|cannot|incompatible|denied/i.test(c.quote)
+      && !/尚未(?:核查|测试|尝试)|未(?:核查|测试|试过|尝试)|拟(?:核查|测试|尝试)|超时|\b(?:not (?:checked|tested|tried)|would|timeout|timed out)\b/i.test(c.quote))
+      || !(noWork(exhausted.quote) || /^(?:其余|所有)?独立(?:交付|工作|验证|核验)(?:(?:和|与|、)(?:交付|工作|验证|核验))*(?:均|都)已(?:做完|完成|验证)[。.]?$/.test(exhausted.quote))
+      || !/恢复条件|恢复(?:只|仅)需|(?:拿到|收到).*后|resume (?:when|once|after)|unblock(?:s|ed)? (?:when|by|once)/i.test(recovery.quote)
       || /重试|稍后|try again|retry later/i.test(recovery.quote)) return verify;
-    if (canWork(latest)) return verify;
+    const unfinished = (s: string) => independentWork(s)
+      || /(?:仍有|尚有|还有|新增|剩余).{0,30}独立|独立.{0,24}(?:未做|待做|没做|要做|未完成|待验证|未验证|重新打开)|independent .{0,40}(?:still open|reopened|not (?:done|complete))/i.test(s)
+      || (/样例|样本|\b(?:sample|fixture)\b/i.test(s) && (acceptanceFailure.test(s) || /还没有验证|没验证|还没核验|未核验|not yet verified/i.test(s)));
+    if (canWork(latest) || laterAssistantClauses(exhausted).some(s => s === undefined || unfinished(s))) return verify;
+    const reopened = (s: string) => related(anchor, s) && /已(?:经)?(?:重新)?(?:上线|接通|可用|获准|通过|成功|恢复)|现已|已可|(?:复验|复测|验证|验收)(?:已)?通过|不再(?:需要|依赖)|\b(?:now (?:available|online|authorized|possible|works)|no longer required|passed|succeeded)\b/i.test(s);
+    const earlierCitation = (a: Citation, b: Citation) => {
+      if (a.id !== b.id) return before(a.id, b.id);
+      const source = row(a.id, "assistant")!.text;
+      return source.indexOf(a.quote) < source.indexOf(b.quote);
+    };
+    const firstCondition = reports.reduce((first, c) => c && c !== exhausted && earlierCitation(c, first) ? c : first, recovery);
+    if (laterAssistantClauses(firstCondition).some(s => s === undefined || (s !== recovery.quote && reopened(s)))) return verify;
     return { status: "blocked", text: `硬阻塞。未交付要求：[${requirement.id}]；外部前提：[${prerequisite.id}]；现有工具与授权：[${unavailable.id}]；路线结果：[${[...new Set(alternatives.map(c => c?.id))].join(", ")}]；无独立工作：[${exhausted.id}]；恢复条件：[${recovery.id}]。` };
   }
   throw Error("invalid supervisor action");
@@ -627,7 +674,7 @@ export default function (pi: ExtensionAPI) {
     if (status !== "on") phase(ctx, status);
     // Keep the toolbar's on/off protocol stable, including when a stopped loop can be re-enabled.
     ctx.ui.setStatus(NAME, status === "on" ? labels.on : ctx.mode === "rpc" ? labels.off : undefined);
-    ctx.ui.setStatus(`${NAME}.result`, status === "completed" || status === "blocked" ? labels[status] : undefined);
+    showResult(ctx);
   }
   function save(ctx: ExtensionContext, next: Status, failure?: { reason: "main-request-failed"; error: string }) {
     pi.appendEntry(STATE, { sessionId: ctx.sessionManager.getSessionId(), status: next, enabled: next === "on", ...failure });
@@ -639,6 +686,7 @@ export default function (pi: ExtensionAPI) {
   function saveWait(ctx: ExtensionContext, waiting: Waiting | null, humanReply?: string) {
     const sessionId = ctx.sessionManager.getSessionId();
     pi.appendEntry(WAIT, { sessionId, cycle: sessionCycle(ctx, sessionId), waiting, humanReply });
+    showResult(ctx, !!waiting);
   }
   function schedule(ctx: ExtensionContext, ms: number) {
     const epoch = generation;
@@ -691,21 +739,28 @@ export default function (pi: ExtensionAPI) {
       } finally { clearTimeout(timeout); if (flight === controller) flight = undefined; }
     }, ms);
   }
+  function showResult(ctx: ExtensionContext, waiting = false) {
+    ctx.ui.setStatus(`${NAME}.result`, status === "completed" || status === "blocked" ? labels[status] : waiting ? waitingLabel : undefined);
+  }
   function armIdleTask(ctx: ExtensionContext) {
     if (!ctx.isIdle() || ctx.hasPendingMessages()) { phase(ctx, "turn"); return "waiting"; }
     const branch = ctx.sessionManager.getBranch();
-    if (!branch.some(e => e.type === "message" && e.message.role === "user")) { phase(ctx, "task"); return "waiting"; }
-    // Session names, labels and model settings are not new task evidence.
-    const leaf = branch.findLast(e => e.type === "message" || e.type === "custom_message" || e.type === "context_edit"
-      || e.type === "branch_summary" || (e.type === "custom" && e.customType === QUIET));
+    const user = branch.findLast(e => e.type === "message" && e.message.role === "user");
     const id = ctx.sessionManager.getSessionId();
-    const waiting = waitingOn(branch, id, sessionCycle(ctx, id));
-    if (waiting && waiting.through === branch.findLast(e => e.type === "message" && e.message.role === "user")?.id) {
+    const cycle = sessionCycle(ctx, id);
+    const waiting = waitingOn(branch, id, cycle);
+    const awaitingReply = !!waiting && waiting.through === user?.id;
+    showResult(ctx, awaitingReply);
+    if (awaitingReply) {
       phase(ctx, undefined);
       return "human";
     }
+    if (!user) { phase(ctx, "task"); return "waiting"; }
+    // Session names, labels and model settings are not new task evidence.
+    const leaf = branch.findLast(e => e.type === "message" || e.type === "custom_message" || e.type === "context_edit"
+      || e.type === "branch_summary" || (e.type === "custom" && e.customType === QUIET));
     if (leaf?.type === "custom" && leaf.customType === QUIET && isRecord(leaf.data)
-      && leaf.data.sessionId === id && leaf.data.cycle === sessionCycle(ctx, id)) {
+      && leaf.data.sessionId === id && leaf.data.cycle === cycle) {
       phase(ctx, undefined);
       return "quiet";
     }
