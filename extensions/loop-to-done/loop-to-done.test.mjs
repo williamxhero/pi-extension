@@ -436,15 +436,19 @@ test('#3 a duplicate failure under a new ID cannot reopen a review', async t => 
 
 test('B8 stall re-review needs a new observed fact, not appended or paraphrased prose', async t => {
   const stall = 'The Atlas export failed again.';
-  for (const [label, next, review] of [
+  for (const [label, next, review, prior = stall] of [
     ['English no-change footer', `${stall} There are still no new results.`, false],
     ['paraphrased failure', 'It still fails to export Atlas. No further progress to report.', false],
     ['questioned result', `${stall} Did the Atlas export produce a 12-byte file?`, false],
     ['predicted result', `${stall} Expected result: the Atlas export generates a 12-byte file.`, false],
     ['unrelated observed result', `${stall} The Nebula cache returned 12 bytes.`, false],
     ['changed observed result', 'The Atlas export generated a 12-byte file. The checksum check failed.', true],
+    ['shorter artifact name with unchanged measurement', 'The export produced a 12-byte file. The checksum still fails.', false,
+      'The Atlas export generated a 12-byte file. The checksum failed.'],
+    ['shorter artifact name with changed measurement', 'The export produced a 13-byte file. The checksum still fails.', true,
+      'The Atlas export generated a 12-byte file. The checksum failed.'],
   ]) await t.test(label, async t => {
-    const pi = await fixture(t, (_prompt, i) => i === 1 ? stall : next, v => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? prior : next, v => {
       const progress = rows(v, 'assistant');
       const { id } = progress.at(-1);
       return JSON.stringify({ action: progress.length > 2 ? 'quiet' : 'review-stall', goal: rows(v, 'user')[0].id,
@@ -909,7 +913,30 @@ test('B8 completion binds each compound object to observed delivery and acceptan
   const first = `Deliver the ${exportObject},`, second = `plus the ${auditObject}.`;
   const delivered = object => `Delivered the ${object}.`;
   const verified = object => `The ${object} matches the acceptance fixture.`;
+  const exportWithSamples = `Deliver the ${exportObject}, using two samples to verify the output,`;
+  const sameSentence = exportWithSamples + ' ' + second;
+  const separate = [`Deliver the ${exportObject}.`, `Deliver the ${auditObject}.`];
+  const sampledProof = (result, requirement = exportWithSamples) => [
+    [requirement, delivered(exportObject), result, exportObject],
+    [second, delivered(auditObject), verified(auditObject), auditObject],
+  ];
   for (const [name, requirement, proof, valid = false] of [
+    ['sampling qualifier stays with its own deliverable', sameSentence, sampledProof(`The ${exportObject} passed two samples.`), true],
+    ['one sample leaves the compound delivery incomplete', sameSentence, sampledProof(`The ${exportObject} passed one sample.`)],
+    ['dropping the sampling qualifier from the citation does not cover the requirement', sameSentence,
+      sampledProof(verified(exportObject), first)],
+    ['separate delivery sentences cannot both be discharged by the shorter object', separate.join(' '), [
+      [separate[0], delivered(exportObject), verified(exportObject), exportObject],
+      [separate[1], 'Produced the Atlas export.', 'The Atlas export passed another check.', exportObject],
+    ]],
+    ['observed passive deliveries match distinct objects', first + ' ' + second, [
+      [first, `The ${exportObject} was delivered.`, verified(exportObject), exportObject],
+      [second, `The ${auditObject} was delivered.`, verified(auditObject), auditObject],
+    ], true],
+    ['the passive audit delivery belongs to its own requirement sentence', separate.join(' '), [
+      [separate[0], `The ${exportObject} was delivered.`, verified(exportObject), exportObject],
+      [separate[1], `The ${auditObject} was delivered.`, verified(auditObject), auditObject],
+    ], true],
     ['two checks for the export do not deliver its audit log', first + ' ' + second, [
       [first, delivered(exportObject), verified(exportObject), exportObject],
       [second, 'Produced the Atlas export again.', 'The Atlas export passed a second check.', exportObject],
@@ -952,6 +979,17 @@ test('B8 completion binds each compound object to observed delivery and acceptan
     assert.match(outcome, valid ? /已完成/ : /交付与验证/);
     assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), valid);
   });
+});
+
+test('B8 a standalone expected-result heading does not establish acceptance', async t => {
+  const delivery = 'Delivered the Atlas export.';
+  const result = 'The Atlas export matches the acceptance fixture.';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? `${delivery}\nExpected result:\n${result}` : 'Checking.', v =>
+    rows(v, 'assistant').length === 1 ? accepted(v, 'Atlas export', delivery, result) : 'pause');
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('Deliver the Atlas export.');
+  const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+  assert.match(outcome, /交付与验证/);
 });
 
 test('#4 repair: completion requires a positive result tied to the delivered artifact', async t => {
@@ -1137,8 +1175,11 @@ test('#4 a prior untested fallback stays open until its own cited result', async
   const hosted = 'The hosted Atlas signer was tested and failed.';
   const recovery = 'Resume when the Atlas signer reconnects.';
   const yet = 'We have yet to test the approved hosted Atlas signer fallback.';
+  const pending = 'The hosted Atlas signer is an approved fallback yet to be tested.';
   for (const [name, result, blocked, citeResult = true, earlier = false, openReport = open] of [
     ['recovery alone cannot close the route', '', false],
+    ['a fallback yet to be tested is still open', '', false, true, false, pending],
+    ['a fallback yet to be tested closes on its own cited result', hosted, true, true, false, pending],
     ['B8 recovery alone cannot close a have-yet-to-test report', '', false, true, false, yet],
     ['B8 have-yet-to-test report closes on its own cited result', hosted, true, true, false, yet],
     ['B8 a question cannot close an open fallback', 'The hosted Atlas signer was tested and failed?', false],
@@ -1395,12 +1436,43 @@ test('#4 waits once for the minimum human decision and handles the actual reply'
   }
 });
 
+test('B8 saved Thursday scheduling question waits for the user to approve Thursday', async t => {
+  const need = '仍需用户本人选择维护窗口。';
+  const none = '没有其他可独立推进的工作。';
+  const question = '你同意安排周四维护窗口吗？';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? '两组测试已通过。' + none + need + question : '已记录答复。', v => {
+    const [task, ...replies] = rows(v, 'user');
+    const [first] = rows(v, 'assistant');
+    if (replies.length && !v.waiting) return 'pause';
+    if (replies.length) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(replies.at(-1), replies.at(-1).text),
+      outcome: 'approved', next: 'continue' });
+    return JSON.stringify({ action: 'wait-human', goal: task.id, need: claim(first, need), exhausted: claim(first, none), question: claim(first, question) });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('协调维护窗口。');
+  const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'wait or follow-up');
+  assert.match(outcome, /等待用户决定/);
+  assert.equal(pi.requests.length, 1, 'no guidance or approval before the human answers');
+  await pi.prompt('同意周六维护窗口。');
+  await pi.settled(2);
+  await pi.waitFor(() => judgeCount(pi) >= 2, 'wrong-day answer judgment');
+  await delay(300);
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  assert.equal(pi.requests.length, 2, 'a different day cannot authorize continuation');
+  await pi.prompt('同意周四维护窗口。');
+  await pi.received(4);
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  assert.equal(pi.requests[3], '请继续推进。');
+});
+
 test('B8 a question must match the intended decision before a reply can settle it', async t => {
-  for (const [need, wrong, right, approval, wrongReply, questionedReply] of [
-    ['仍需用户决定周日维护窗口。', '你同意周六维护窗口吗？', '你同意周日维护窗口吗？', '同意。', '同意周六维护窗口。', '同意周日维护窗口？'],
-    ['The user needs to approve the Sunday maintenance window.', 'Do you approve the Saturday maintenance window?',
+  for (const [name, need, wrong, right, approval, wrongReply, questionedReply] of [
+    ['周日维护窗口', '仍需用户决定周日维护窗口。', '你同意周六维护窗口吗？', '你同意周日维护窗口吗？', '同意。', '同意周六维护窗口。', '同意周日维护窗口？'],
+    ['replacement ending with the expected window', '仍需用户决定周日维护窗口。', '你同意用周六维护窗口替换周日维护窗口吗？',
+      '你同意周日维护窗口吗？', '同意。', '同意用周六维护窗口替换周日维护窗口。', '同意周日维护窗口？'],
+    ['Sunday maintenance window', 'The user needs to approve the Sunday maintenance window.', 'Do you approve the Saturday maintenance window?',
       'Do you approve the Sunday maintenance window?', 'Yes.', 'Yes, I approve the Saturday maintenance window.', 'I approve the Sunday maintenance window?'],
-  ]) await t.test(need, async t => {
+  ]) await t.test(name, async t => {
     const none = '没有其他可独立推进的工作。';
     const report = question => [need, none, question].join(' ');
     const pi = await fixture(t, (_prompt, i) => [report(wrong), report(wrong),
@@ -1510,6 +1582,8 @@ test('#4 checks actual impact and existing permission before advising against re
     ['later 别改 Atlas wins over an exact grant', { ...atlas, restriction: '请继续原任务，但别改 Atlas。' }, false],
     ['B8 object-first compact prohibition wins', { ...atlas, restriction: '原任务照做，Atlas别改。' }, false],
     ['B8 verb-first compact prohibition wins', { ...atlas, restriction: '原任务照做，别改Atlas。' }, false],
+    ['B8 an exact disposal grant cannot override 别处置', { ...del, goal: '请处置旧制品。', subject: '处置旧制品',
+      restriction: '原任务照做，别处置旧制品。' }, false],
     ['later 别修改 Atlas wins over an exact grant', { ...atlas, restriction: '别修改 Atlas。' }, false],
     ['later 别清理 Atlas wins over an exact grant', { ...atlas, goal: '请清理 Atlas。', subject: '清理 Atlas', restriction: '别清理 Atlas。' }, false],
     ['later 别删临时清单 wins over an exact grant', { ...del, goal: '请永久删除临时清单。', subject: '永久删除临时清单', restriction: '别删临时清单。' }, false],
@@ -1525,6 +1599,7 @@ test('#4 checks actual impact and existing permission before advising against re
     ['B8 reverse-order not-run claim is not necessity evidence', { ...del,
       necessity: '实测不永久删除旧制品时，「清理项目制品」验收失败：根本没跑验收。' }, false],
     ['B8 pending gate check and expected clearance are not authorization', { ...del, gate: '尚未核对门禁，预计无待审批事项。' }, false],
+    ['B8 a predicted gate result is not authorization', { ...del, gate: '预期无待审批事项。' }, false],
     ['exact grant without task necessity', { ...fork, goal: '构建并测试。' }, false],
     ['a free-standing grant is not itself a requirement', { ...fork, goal: '', necessity: '实测不推送到用户 fork时，「已授权推送到用户 fork」验收失败：用户 fork 不包含待验收制品。' }, false],
     ['necessity for a different goal does not carry over', { ...del, goal: '交付导出。' }, false],

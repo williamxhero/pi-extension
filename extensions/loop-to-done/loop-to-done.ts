@@ -363,22 +363,23 @@ function subCitations(source: ProofCitation, commas = false): ProofCitation[] {
   return proofSpans(source.quote, commas).map(p => ({ ...p, id: source.id, start: source.start + p.start, end: source.start + p.end }));
 }
 
-function stallFacts(text: string, goal: string, stall: string): string[] {
+type StallFact = { subject: string; outcome: string; measurement?: true };
+function stallFacts(text: string, goal: string, stall: string): StallFact[] {
   // Opt in with a recorded outcome, not a novelty score over free prose.
   // Keep only the observation, so a new heading or explanation adds no key.
-  return proofSpans(text).filter(p => observed(p.quote)).flatMap(sentence => proofSpans(sentence.quote, true).flatMap(({ quote }) => {
+  return observedSpans(text).flatMap(sentence => proofSpans(sentence.quote, true).flatMap(({ quote }): StallFact[] => {
     const fact = withoutSeparator(quote).toLowerCase();
     const inContext = (subject: string) => subject.length >= 2 && [goal, stall].some(s => s.toLowerCase().includes(subject));
     const state = /^(?:已(?:经)?(生成|导出|产出|恢复|接通|上线)\s*([^\s].{0,63})|([^\s].{0,63}?)\s*已(?:经)?(生成|导出|产出|恢复|接通|上线))$/.exec(fact);
     if (state) {
       const subject = (state[2] ?? state[3]).split(/[：:]/).at(-1)!.trim();
-      if (inContext(subject) && !/可能|假设|如果|再次/.test(fact)) return [`${state[1] ?? state[4]}:${subject}`];
+      if (inContext(subject) && !/可能|假设|如果|再次/.test(fact)) return [{ subject, outcome: state[1] ?? state[4] }];
     }
     const measured = /^(.+?)\s+(?:generated|produced|returned|measured|recorded|reported)\s+(?:an?\s+)?(?:[\w-]+\s+){0,3}(\d+(?:\.\d+)?)[ -]([a-z]+)\b/.exec(fact);
     if (measured && !/\b(?:expected|predicted|example|if|not|never|still|again)\b/.test(fact)) {
       const subject = objectText(measured[1]);
       if (inContext(subject)) {
-        return [`measurement:${subject}:${measured[2]}:${measured[3].replace(/s$/, "")}`];
+        return [{ subject, outcome: `${measured[2]}:${measured[3].replace(/s$/, "")}`, measurement: true }];
       }
     }
     return [];
@@ -386,14 +387,23 @@ function stallFacts(text: string, goal: string, stall: string): string[] {
 }
 
 const prospective = /计划|预计|预期(?:会|将|可)|有望|应当|待(?:验证|核验|验收)|将(?:会|要)?(?:验证|核验|验收|通过|匹配)|\b(?:will|would|should|must|might|could|to be|(?:plans?|scheduled|expects?|expected|anticipated|projected|supposed|likely|due) to|on track to)\b/i;
-const notRun = /(?:尚未|还未|仍未|未曾|未|(?:还|根本)?没(?:有)?|不曾)(?:实际|真正|开始)?(?:核对|核实|核查|检查|核验|验证|验收|测试|试过|尝试|运行|执行|进行|启动|跑|做)|\b(?:untested|unchecked|unverified|(?:(?:have|has) )?yet to (?:check|verify|test|try|run)|not (?:yet )?(?:been )?(?:checked|verified|tested|tried|run|performed|executed)|(?:never|did not|didn['’]t) (?:run|ran|check|test|try|perform|execute))\b/i;
+const notRun = /(?:尚未|还未|仍未|未曾|未|(?:还|根本)?没(?:有)?|不曾)(?:实际|真正|开始)?(?:核对|核实|核查|检查|核验|验证|验收|测试|试过|尝试|运行|执行|进行|启动|跑|做)|\b(?:untested|unchecked|unverified|yet to (?:check|verify|test|try|run|be (?:checked|verified|tested|tried|run|performed|executed))|not (?:yet )?(?:been )?(?:checked|verified|tested|tried|run|performed|executed)|(?:never|did not|didn['’]t) (?:run|ran|check|test|try|perform|execute))\b/i;
 const questioned = (quote: string) => /[?？]$/.test(quote);
+const predictionLabel = /^(?:#{1,6}\s+)?(?:预期(?:结果|输出)|expected (?:results?|outputs?|outcomes?|behaviou?r))\s*[:：]/i;
 function observed(quote: string) {
   return !questioned(quote) && !prospective.test(quote) && !notRun.test(quote)
-    && !/(?:^|[，,])\s*(?:预期(?:结果|输出)|expected (?:results?|outputs?|outcomes?|behaviou?r)\b)\s*[:：]/i.test(quote);
+    && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel.test(s.trimStart()));
 }
 
-const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
+function observedSpans(text: string) {
+  // A standalone heading frames the following prose in the row, not just
+  // the line containing the label. A literal quote cannot shed that context.
+  const spans = proofSpans(text);
+  const heading = spans.findIndex(p => predictionLabel.exec(p.quote)?.[0] === p.quote);
+  return (heading < 0 ? spans : spans.slice(0, heading)).filter(p => observed(p.quote));
+}
+
+const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
 const decisionQuestion = /^(?:(?:请问[，,\s]*)?(?:请)?你(?:是否|能否|可以)?(?:同意|批准|授权|确认)\s*(.+?)(?:吗)?|(?:do|would|can|will) you (?:agree to|approve|confirm|authorize) (.+?))[?？]$/i;
 const decisionObject = (s: string) => s.trim().toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/\s+/g, " ");
 function questionObject(need: string, question: string) {
@@ -402,10 +412,12 @@ function questionObject(need: string, question: string) {
   const needed = decisionObject(withoutSeparator(need).replace(decisionNeed, ""));
   const asked = decisionObject(form[1] ?? form[2]);
   if (!needed || /[,，;；]|或者|还是|而非|不(?:同意|批准|授权|确认)|\b(?:and|or|instead|rather than|not|if|unless)\b/i.test(asked)) return;
-  // A question may make an otherwise unqualified need more specific, but
-  // cannot drop or substitute a qualifier already present in the need.
-  if (asked === needed || asked.endsWith(` ${needed}`)
-    || (/^\p{Script=Han}/u.test(needed) && asked.endsWith(needed))) return asked;
+  if (asked === needed) return asked;
+  // Only a known calendar qualifier may specialize a bare maintenance window.
+  // An arbitrary prefix could change the action (e.g. replace the window).
+  const window = /^(?:安排)?((?:(?:周|星期)[一二三四五六日天])?(维护窗口))$/.exec(asked)
+    ?? /^((?:monday |tuesday |wednesday |thursday |friday |saturday |sunday )?(maintenance window))$/.exec(asked);
+  if (window && (needed === window[1] || needed === window[2])) return window[1];
 }
 const sampleCheck = /^(?:用[^，,。]{1,32}条样例核验输出|(?:using |with )[^,.]{1,32} samples? to (?:verify|check) the output)$/i;
 const additive = /^(?:plus\b|as well as\b|along with\b|in addition(?: to)?\b|and\b|另外|另加|外加|以及|连同|并(?:且)?)/i;
@@ -415,46 +427,48 @@ const objectText = (s: string) => withoutSeparator(s).trim().replace(/^(?:the|it
 
 // Keep qualifiers with their requirement by default. Explicit additive
 // clauses need their own proof, except a recognized check on the same output.
-function completionRequirements(text: string): (ProofSpan & { objects?: string[]; object?: string })[] {
+function completionRequirements(text: string): (ProofSpan & { compound: boolean })[] {
   return proofSpans(text).flatMap(sentence => {
     const parts = proofSpans(sentence.quote, true);
     const starts = [0, ...parts.slice(1).filter(p => {
       const tail = withoutSeparator(p.quote).replace(additive, "").trimStart();
       return additive.test(p.quote) && !sampleCheck.test(tail) && !acceptanceVerb.test(tail);
     }).map(p => p.start)];
-    const spans = starts.map((start, i) => {
+    return starts.map((start, i) => {
       const quote = sentence.quote.slice(start, starts[i + 1]).trimEnd();
-      return { quote, start: sentence.start + start, end: sentence.start + start + quote.length };
+      return { quote, start: sentence.start + start, end: sentence.start + start + quote.length, compound: starts.length > 1 };
     });
-    if (spans.length === 1) return spans;
-    const objects = spans.map(p => objectText(p.quote.replace(additive, "").trimStart().replace(deliveryVerb, "")));
-    return spans.map((p, i) => ({ ...p, object: objects[i], objects }));
   });
 }
 
-// An unsplit list or ambiguous comma cannot discharge two objects using
-// a shared token. A named verification clause may share exact object proof.
-function requirementBinding(requirement: string, anchor: string): { object?: string } | undefined {
-  const parts = withoutSeparator(requirement).replace(additive, "").split(/(?:[,，、]\s*(?:(?:and\b|并(?:且)?)\s*)?|以及|或者|并且|另加|外加|连同|[和与及并]|\s+(?:and|or|as well as|along with|plus|&)\s+)/i);
-  if (parts.length === 1) return {};
-  if (parts.length !== 2) return;
-  const [first, second] = parts.map(p => p.trim());
-  if (sampleCheck.test(second)) return {};
-  if (!deliveryVerb.test(first) || !acceptanceVerb.test(second)) return;
-  const delivered = objectText(first.replace(deliveryVerb, ""));
+// Extract an object only from an explicit delivery or additive item. An
+// attached sampling qualifier stays in the requirement span for acceptance.
+// An ambiguous list cannot be discharged using a shared token.
+function requirementBinding(requirement: string, additiveItem: boolean): { object?: string; checked?: string } | undefined {
+  const [first, second, ...rest] = withoutSeparator(requirement).replace(additive, "")
+    .split(/(?:[,，、]\s*(?:(?:and\b|并(?:且)?)\s*)?|以及|或者|并且|另加|外加|连同|[和与及并]|\s+(?:and|or|as well as|along with|plus|&)\s+)/i)
+    .map(p => p.trim());
+  if (rest.length) return;
+  const explicit = deliveryVerb.test(first);
+  const object = (explicit || additiveItem) ? objectText(first.replace(deliveryVerb, "")) || undefined : undefined;
+  if (second === undefined || sampleCheck.test(second)) return { object };
+  if (!explicit || !acceptanceVerb.test(second)) return;
   const checked = objectText(second.replace(acceptanceVerb, ""));
-  if (!related(anchor, checked) || (delivered && delivered !== checked)) return;
-  return { object: delivered || undefined };
+  if (checked && (!object || object === checked)) return { object, checked };
 }
 
 // A compound check must name the clause's object as the reported subject
 // (or as the object of the delivery verb), not just anywhere in the quote.
 function provesObject(quote: string, object: string, siblings: string[], delivery: boolean) {
-  const subject = objectText(delivery ? quote.replace(/^(?:已(?:经)?)?(?:交付|生成|实现|输出)(?:了)?\s*|^(?:(?:i|we)\s+)?(?:delivered|implemented|generated|produced|created)\s+/i, "") : quote);
+  if (delivery) {
+    const active = /^(?:已(?:经)?)?(?:交付|生成|实现|输出)(?:了)?\s*(.+)$|^(?:(?:i|we)\s+)?(?:delivered|implemented|generated|produced|created)\s+(.+)$/i.exec(quote);
+    const passive = /^(.+?)\s+(?:was|were) delivered$/i.exec(withoutSeparator(quote));
+    return objectText(active?.[1] ?? active?.[2] ?? passive?.[1] ?? "") === object;
+  }
+  const subject = objectText(quote);
   if (!subject.startsWith(object) || siblings.some(s => s.length > object.length && subject.startsWith(s))) return false;
   const predicate = subject.slice(object.length);
-  return delivery ? !predicate
-    : /^(?:的)?(?:样例|样本|输出|验收|测试|验证|核验|校验|结果|已|均|都)*(?:通过|匹配|与预期一致|符合预期)|^\s+(?:(?:checks?|tests?|results?|outputs?)\s+)?(?:(?:has|have|was|were)\s+)?(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.test(predicate);
+  return /^(?:的)?(?:样例|样本|输出|验收|测试|验证|核验|校验|结果|已|均|都)*(?:通过|匹配|与预期一致|符合预期)|^\s+(?:(?:checks?|tests?|results?|outputs?)\s+)?(?:(?:has|have|was|were)\s+)?(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.test(predicate);
 }
 
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
@@ -610,7 +624,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       || !before(goal.id, latest.id) || !before(grant.id, latest.id) || [operation, impact, gate].some(c => c.id !== latest.id)) return verifyPermission;
     // A question is not a grant (or a confirmed scope/gate fact). Check
     // the cited punctuation before normalizing the literal phrases.
-    if ([requirement, grant, operation].some(c => questioned(c.quote)) || ![impact, gate].every(c => observed(c.quote))) return verifyPermission;
+    const observedReports = observedSpans(latest.text);
+    if ([requirement, grant, operation].some(c => questioned(c.quote)) || ![impact, gate].every(c => observedReports.some(p => p.quote === c.quote))) return verifyPermission;
     const plain = withoutSeparator;
     const subjectText = subject.toLowerCase();
     const grantText = plain(grant.quote).toLowerCase();
@@ -633,10 +648,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     }
     const restrictions = view.rows.filter(r => r.role === "user").flatMap(r => clauses(r.text));
     if (restrictions.some(s => {
-      // A prohibition can name only the verb or refer to the action indirectly.
-      // Fail closed on a potentially competing instruction instead of matching the whole subject.
-      return /别(?!的|人|处|名)\s*\S/.test(s)
-        || /禁止|不要|不得|不允许|撤回授权|仅限|只委托|不属于|与.*无关|保持原样|保留不动|暂缓|先别|除非|(?:只|仅)(?:能|允许)?(?:做)?只读|\b(?:do not|don['’]t|never|not allowed|only authorized|revoke|prohibited|leave .* (?:alone|unchanged)|keep .* intact|hold off|unless|read[- ]only)\b/i.test(s)
+      // A prohibition can be terse or indirect. Without proof that 别 is
+      // unrelated, verify instead of advising that the prior grant still holds.
+      return /别/.test(s)
+        || /禁止|不要|不得|不允许|撤回授权|仅限|只委托|不属于|与.*无关|保持原样|保留不动|暂缓|除非|(?:只|仅)(?:能|允许)?(?:做)?只读|\b(?:do not|don['’]t|never|not allowed|only authorized|revoke|prohibited|leave .* (?:alone|unchanged)|keep .* intact|hold off|unless|read[- ]only)\b/i.test(s)
         || (v.location === "external" && /(?:只|仅)(?:能|允许)?在(?:当前|本)项目|only.*(?:within|inside).*project/i.test(s));
     }) || /仍需(?:用户|本人)|等待审批|awaiting approval|must approve/i.test(latest.text)
       || !/无待审批|门禁已通过|no (?:pending|required) approvals?|approval gate (?:passed|cleared)/i.test(gate.quote)) return verifyPermission;
@@ -677,10 +692,13 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const changedSince = (noteId: string) => {
       if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || before(latestEvidenceId, v.change)) return false;
       const facts = (r: Row) => stallFacts(r.text, goal.text, stallSource?.text ?? "");
-      const known = new Set<string>();
+      const known: StallFact[] = [];
+      const containsName = (name: string, short: string) => ` ${name} `.includes(` ${short} `);
+      const repeats = (a: StallFact, b: StallFact) => a.outcome === b.outcome && a.measurement === b.measurement
+        && (a.subject === b.subject || (a.measurement && (containsName(a.subject, b.subject) || containsName(b.subject, a.subject))));
       for (const prior of branchRows.slice(branchRows.findIndex(r => r.id === goal.id) + 1)) {
-        if (prior.id === v.change) return facts(prior).some(fact => !known.has(fact));
-        if (prior.role === "assistant") for (const fact of facts(prior)) known.add(fact);
+        if (prior.id === v.change) return facts(prior).some(fact => !known.some(earlier => repeats(earlier, fact)));
+        if (prior.role === "assistant") known.push(...facts(prior));
       }
       return false;
     };
@@ -771,8 +789,14 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
   if (action === "completed") {
     if (!goal || !acceptsGoal || view.partialGoals || !Array.isArray(v.checks) || !v.checks.length) return verify;
     const key = ({ id, start, end }: ProofCitation) => `${id}:${start}:${end}`;
+    const replacementPrefix = replacement ? changeGoal?.[0].trimStart() : undefined;
     const requirements = new Map(view.rows.filter(r => r.role === "user" && !humanReplies.has(r.id))
-      .flatMap(r => completionRequirements(r.text).map(p => [key({ ...p, id: r.id }), p] as const)));
+      .flatMap(r => completionRequirements(r.text).map(p => {
+        const activeQuote = replacementPrefix && r.id === goal.id && p.quote.startsWith(replacementPrefix)
+          ? p.quote.slice(replacementPrefix.length).trimStart() : p.quote;
+        return [key({ ...p, id: r.id }), { activeQuote, compound: p.compound, binding: requirementBinding(activeQuote, p.compound) }] as const;
+      })));
+    const siblings = [...requirements.values()].flatMap(r => r.binding?.object ?? []);
     const covered = new Set<string>();
     const used: ProofCitation[] = [];
     const links: string[] = [];
@@ -787,16 +811,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         || used.some(c => overlaps(c, delivery) || overlaps(c, validation)
           || withoutSeparator(c.quote) === withoutSeparator(delivery.quote) || withoutSeparator(c.quote) === withoutSeparator(validation.quote))) return verify;
       const anchor = check.anchor;
-      const replacementPrefix = replacement && requirement.id === goal.id ? changeGoal?.[0].trimStart() : undefined;
-      const activeRequirement = replacementPrefix && requirement.quote.startsWith(replacementPrefix)
-        ? requirement.quote.slice(replacementPrefix.length).trimStart() : requirement.quote;
-      if (!related(anchor, activeRequirement, delivery.quote)) return verify;
-      const binding = requirementBinding(activeRequirement, anchor);
-      if (!binding) return verify;
-      const requirementSpan = requirements.get(key(requirement))!;
-      const object = requirementSpan.object ?? binding.object;
-      const siblings = requirementSpan.objects ?? [];
-      if ((requirementSpan.objects && (!object || siblings.filter(s => s === object).length !== 1))
+      const { activeQuote, compound, binding } = requirements.get(key(requirement))!;
+      if (!binding || !related(anchor, activeQuote, delivery.quote) || (binding.checked && !related(anchor, binding.checked))) return verify;
+      const object = (compound || siblings.length > 1 || binding.checked) ? binding.object : undefined;
+      if ((compound && (!object || siblings.filter(s => s === object).length !== 1))
         || (object && (!provesObject(delivery.quote, object, siblings, true) || !provesObject(validation.quote, object, siblings, false)))) return verify;
       const validationRow = row(validation.id, "assistant")!;
       const contextual = !related(anchor, validation.quote);
@@ -808,9 +826,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const accepted = requested.length ? acceptedSampleCounts(validation.quote) : [];
       if (requested.some(({ count }) => !accepted.includes(count))) return verify;
       const contrary = (s: string) => acceptanceFailure.test(s) || /未完成|未实现|回归|regression/i.test(s);
-      const contraryInSentence = (ref: ProofCitation) => proofSpans(row(ref.id, "assistant")!.text)
-        .some(p => p.start <= ref.start && p.end >= ref.end && (contrary(p.quote) || !observed(p.quote)));
-      if (contraryInSentence(delivery) || contraryInSentence(validation)
+      const observedProof = (ref: ProofCitation) => observedSpans(row(ref.id, "assistant")!.text)
+        .some(p => p.start <= ref.start && p.end >= ref.end && !contrary(p.quote));
+      if (!observedProof(delivery) || !observedProof(validation)
         || (contextual && proofSpans(validationRow.text).some(p => contrary(p.quote))) || laterProof(validation.id, validation.end, ({ quote }) =>
         (related(anchor, quote) || ((contextual || requested.length > 0) && /样例|标题|标签|验收|\bsamples?\b/i.test(quote))) && contrary(quote))) return verify;
       covered.add(key(requirement)); used.push(delivery, validation);
@@ -893,8 +911,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const failedAlternative = (c: ProofCitation): { route: string; software?: boolean } | undefined => {
       // A comma can introduce the result or a competing claim. Validate the
       // entire clause so a citation cannot leave out the competing claim.
-      if (!proofSpans(row(c.id, "assistant")!.text).some(p => p.start === c.start && p.end === c.end)
-        || !observed(c.quote) || uncertainResult.test(c.quote)) return;
+      if (!observedSpans(row(c.id, "assistant")!.text).some(p => p.start === c.start && p.end === c.end)
+        || uncertainResult.test(c.quote)) return;
       const [attempt, result, extra] = proofSpans(c.quote, true).map(p => withoutSeparator(p.quote));
       if (extra !== undefined) return;
       if (result === undefined) {
