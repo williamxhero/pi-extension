@@ -322,6 +322,7 @@ function clauses(text: string): string[] {
 
 type Citation = { id: string; quote: string };
 type ProofSpan = { quote: string; start: number; end: number };
+type ReportSpan = ProofSpan & { peerPayloadStart?: number };
 type ProofCitation = Citation & ProofSpan;
 const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
 
@@ -445,8 +446,8 @@ function observed(quote: string) {
     && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel(s.trimStart()));
 }
 
-function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): ProofSpan[] {
-  const spans: ProofSpan[] = [];
+function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): ReportSpan[] {
+  const spans: ReportSpan[] = [];
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
   let example: { level?: number; next?: "fence" | "heading" } | undefined;
@@ -566,7 +567,14 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): P
       ? expectedLevel === undefined || outerLevel <= expectedLevel
       : wasExample)) {
       report = "mixed";
-      if (mode === "contradiction") addSuffix(label?.[2] || content);
+      if (mode === "contradiction") {
+        // Unlike a recognized label, an unknown heading can name the subject.
+        const payloadStart = label?.[2] ? bodyOffset + content.length - label[2].length : undefined;
+        for (const span of proofSpans(content, false, bodyOffset)) {
+          spans.push(payloadStart !== undefined && span.start < payloadStart && payloadStart < span.end
+            ? { ...span, peerPayloadStart: payloadStart } : span);
+        }
+      }
       continue;
     }
     // Only skip a prefix known to be expected. In mixed continuation text,
@@ -1066,9 +1074,15 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         if (r.role !== "assistant") return false;
         if (r.partial) return true;
         const sameRow = r.id === validation.id;
-        return actualSpans(r.text, "contradiction").some(({ quote, start }) => {
+        return actualSpans(r.text, "contradiction").some(({ quote, start, peerPayloadStart }) => {
           if (!contrary(quote)) return false;
-          const subject = contradictedObject(quote, siblings);
+          let subject = contradictedObject(quote, siblings);
+          if (!subject && peerPayloadStart !== undefined) {
+            const split = peerPayloadStart - start;
+            const title = quote.slice(0, split);
+            // A neutral title doesn't widen an exact sibling finding in its payload.
+            if (!contrary(title) && !related(anchor, title)) subject = contradictedObject(quote.slice(split), siblings);
+          }
           if (subject && binding.object && subject !== binding.object) return false;
           // Contextual acceptance depends on the whole report; conflicting
           // representativeness in that report cannot establish sample quality.
