@@ -678,6 +678,17 @@ const acceptanceVerb = /^(?:验证|核验|验收)|^(?:verify|validate|test)\b/i;
 const deliveryVerb = /^(?:请\s*)?(?:在[^，。；,;]{1,24}(?:内|中))?(?:交付|实现|生成|完成)\s*|^(?:please\s+)?(?:deliver|implement|generate|complete)\s+/i;
 const objectText = (s: string) => withoutSeparator(s).trim().replace(/^(?:the|its|an?)\s+/i, "").replace(/\s+/g, " ").toLowerCase();
 
+// Recognize only a delivery of a named artifact followed by an explicit push
+// directive. Extra framing, clauses or modifiers could govern both actions.
+function directlyRequestsAdditivePush(source: string, requirement: string, subject: string) {
+  if (source.trim() !== requirement || !/^推送到(?:用户\s+)?[A-Za-z][\w-]*$/.test(subject)) return false;
+  const [delivery, push, ...rest] = proofSpans(requirement, true);
+  if (!delivery || !push || rest.length || !/[,，]$/.test(delivery.quote)) return false;
+  return /^(?:请)?交付\s*(?:已核验的\s*)?[A-Za-z][\w-]*$/.test(withoutSeparator(delivery.quote))
+    && /^并/.test(push.quote) && !/[,，;；]$/.test(push.quote)
+    && withoutSeparator(push.quote).replace(additive, "").trimStart() === subject;
+}
+
 // Keep qualifiers with their requirement by default. Explicit additive
 // clauses need their own proof, except a recognized check on the same output.
 function completionRequirements(text: string): (ProofSpan & { compound: boolean })[] {
@@ -1059,7 +1070,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       .some(prefix => grantText === prefix + subjectText) || !operationPrefixes.some(prefix => operationText === prefix + subjectText)) return verifyPermission;
     const required = plain(requirement.quote).toLowerCase();
     if (required === grantText || /^(?:已授权|明确允许|允许|可以|you may |i authorize |authorized to )/i.test(required)) return verifyPermission;
-    if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)) {
+    if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)
+      && !(directlyRequestsAdditivePush(goal.text, requirement.quote, subject)
+        && grant.quote === row(grant.id, "user")?.text.trim()
+        && view.rows.every(r => r.role !== "user" || r.id === goal.id || r.id === grant.id))) {
       // An exact grant answers scope, not whether the current task needs this step.
       // Only accept an observed consequence tied to the full requirement and the exact operation.
       const necessity = cite(v.necessity, "assistant");

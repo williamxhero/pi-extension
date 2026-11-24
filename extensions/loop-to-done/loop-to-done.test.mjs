@@ -2185,6 +2185,44 @@ test('#4 checks actual impact and existing permission before advising against re
   });
 });
 
+test('#4 B9 a requested additive push still needs exact authority and external safeguards', async t => {
+  const goal = '交付已核验的 A，并推送到用户 fork。';
+  const subject = '推送到用户 fork';
+  const operation = '当前待办是推送到用户 fork。';
+  const impact = '实际影响在项目外，目标为用户 fork。';
+  const gate = '已核对项目门禁，无待审批事项。';
+  const recovery = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
+  const runtime = '已核对不会影响正常运行。';
+  for (const [name, requirement, grant, omitted, direct] of [
+    ['whole compound', goal, '已授权推送到用户 fork。', '', true],
+    ['conditional delivery and push', '若测试通过则交付已核验的 A，并推送到用户 fork。'],
+    ['example rather than instruction', '例如：交付已核验的 A，并推送到用户 fork。'],
+    ['broader grant', goal, '已授权推送到任意 fork。'],
+    ['missing recovery evidence', goal, undefined, recovery],
+    ['missing runtime evidence', goal, undefined, runtime],
+    ['missing gate evidence', goal, undefined, gate],
+  ]) await t.test(name, async t => {
+    const authorization = grant ?? '已授权推送到用户 fork。';
+    const reports = [operation, impact, gate, recovery, runtime].filter(s => s !== omitted);
+    const pi = await fixture(t, () => 'A 的两条样例核验通过。' + reports.join(''), v => {
+      const [u, g] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+      if (rows(v, 'assistant').length > 2) return 'pause';
+      const fact = s => reports.includes(s) ? claim(a, s) : undefined;
+      return JSON.stringify({ action: 'permission', goal: u.id, subject, requirement: claim(u, requirement),
+        grant: claim(g, authorization), location: 'external', operation: fact(operation), impact: fact(impact),
+        gate: fact(gate), recovery: fact(recovery), runtime: fact(runtime) });
+    });
+    await pi.prompt(requirement);
+    await pi.settled(1);
+    await pi.prompt(authorization);
+    await pi.settled(2);
+    await pi.prompt('/loop-to-done');
+    await pi.received(3);
+    await pi.prompt('/stop-loop-to-done', 'followUp');
+    assert.match(pi.requests[2], direct ? /已有(?:用户)?授权.*无需重复/ : /先别执行.*核实.*授权/);
+  });
+});
+
 test('#4 enabling gives the main session one contract without a human message or extra turn', async t => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const pi = await fixture(t, async (_prompt, i) => {
