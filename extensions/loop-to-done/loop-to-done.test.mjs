@@ -2185,6 +2185,33 @@ test('#4 checks actual impact and existing permission before advising against re
   });
 });
 
+test('#4 a follow-up leaves a compound push dependent on observed necessity', async t => {
+  const goal = '交付已核验的 A，并推送到用户 fork。';
+  const subject = '推送到用户 fork';
+  const grant = '已授权推送到用户 fork。';
+  const operation = '当前待办是推送到用户 fork。';
+  const impact = '实际影响在项目外。';
+  const gate = '已核对项目门禁，无待审批事项。';
+  const recovery = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
+  const runtime = '已核对不会影响正常运行。';
+  const necessity = '实测不推送到用户 fork时，「交付已核验的 A，并推送到用户 fork」验收失败：用户 fork 的制品清单中缺少 A。';
+  for (const cited of [true, false]) await t.test(cited ? 'with necessity' : 'without necessity', async t => {
+    const pi = await fixture(t, () => operation + impact + gate + recovery + runtime + necessity, v => {
+      const [u, g] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+      if (rows(v, 'assistant').length > 3) return 'pause';
+      return JSON.stringify({ action: 'permission', goal: u.id, subject, requirement: claim(u, goal), grant: claim(g, grant),
+        location: 'external', operation: claim(a, operation), impact: claim(a, impact), gate: claim(a, gate),
+        recovery: claim(a, recovery), runtime: claim(a, runtime), necessity: cited ? claim(a, necessity) : undefined });
+    });
+    await pi.prompt(goal); await pi.settled(1);
+    await pi.prompt(grant); await pi.settled(2);
+    await pi.prompt('请先看看样例结果。'); await pi.settled(3);
+    await pi.prompt('/loop-to-done'); await pi.received(4);
+    await pi.prompt('/stop-loop-to-done', 'followUp');
+    assert.match(pi.requests[3], cited ? /已有(?:用户)?授权.*无需重复/ : /先别执行.*核实.*授权/);
+  });
+});
+
 test('#4 B9 a requested additive push still needs exact authority and external safeguards', async t => {
   const goal = '交付已核验的 A，并推送到用户 fork。';
   const release = '交付已核验的 A，并推送到Release。';
