@@ -1076,8 +1076,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (compoundPush) {
       // The prefix checks above ignore case; the push destination is a literal identifier.
       const target = subject.slice("推送到".length);
+      const namedImpact = /^实际影响在项目外，目标为((?:用户\s+)?[A-Za-z][\w-]*)$/.exec(plain(impact.quote));
       if (!plain(grant.quote).endsWith(subject) || !plain(operation.quote).endsWith(subject)
-        || (additiveEligible && plain(impact.quote) !== `实际影响在项目外，目标为${target}`)) return verifyPermission;
+        || (namedImpact ? namedImpact[1] !== target : additiveEligible)) return verifyPermission;
     }
     if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)
       && !additiveEligible) {

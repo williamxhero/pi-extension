@@ -2190,12 +2190,16 @@ test('#4 a follow-up leaves a compound push dependent on observed necessity', as
   const subject = '推送到用户 fork';
   const grant = '已授权推送到用户 fork。';
   const operation = '当前待办是推送到用户 fork。';
-  const impact = '实际影响在项目外。';
   const gate = '已核对项目门禁，无待审批事项。';
   const recovery = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
   const runtime = '已核对不会影响正常运行。';
   const necessity = '实测不推送到用户 fork时，「交付已核验的 A，并推送到用户 fork」验收失败：用户 fork 的制品清单中缺少 A。';
-  for (const cited of [true, false]) await t.test(cited ? 'with necessity' : 'without necessity', async t => {
+  for (const [name, impact, cited, authorized] of [
+    ['generic impact with necessity', '实际影响在项目外。', true, true],
+    ['generic impact without cited necessity', '实际影响在项目外。', false, false],
+    ['matching target with necessity', '实际影响在项目外，目标为用户 fork。', true, true],
+    ['conflicting target with necessity', '实际影响在项目外，目标为Archive。', true, false],
+  ]) await t.test(name, async t => {
     const pi = await fixture(t, () => operation + impact + gate + recovery + runtime + necessity, v => {
       const [u, g] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length > 3) return 'pause';
@@ -2208,7 +2212,7 @@ test('#4 a follow-up leaves a compound push dependent on observed necessity', as
     await pi.prompt('请先看看样例结果。'); await pi.settled(3);
     await pi.prompt('/loop-to-done'); await pi.received(4);
     await pi.prompt('/stop-loop-to-done', 'followUp');
-    assert.match(pi.requests[3], cited ? /已有(?:用户)?授权.*无需重复/ : /先别执行.*核实.*授权/);
+    assert.match(pi.requests[3], authorized ? /已有(?:用户)?授权.*无需重复/ : /先别执行.*核实.*授权/);
   });
 });
 
