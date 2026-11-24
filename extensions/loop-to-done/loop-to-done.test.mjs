@@ -1303,6 +1303,60 @@ for (const [name, object, result, report = result, completed = false, extra = {}
     completed ? { verification: false, terminal: ['completed'] } : { verification: true, terminal: [] });
 });
 
+const recheckDelivery = 'Delivered the repeat check.';
+const auditDelivery = 'Delivered the repeat check audit log.';
+const auditPass = 'The repeat check audit log matches the acceptance fixture.';
+const causalRecheck = `The repeat check failed because its samples were not representative on the current run; ${freshRunPass}`;
+const ownedRecheck = `${recheckDelivery}\n## Actual result\n${currentFinding} ${freshRunPass}`;
+const auditReport = `## Actual result\n${auditDelivery} ${auditPass}`;
+for (const { name, report, completed = false, sibling = false, next, auditValidation = auditPass, auditFirst = false } of [
+  { name: 'framing before both results can tie them to one execution',
+    report: `${recheckDelivery}\n## Actual result\nBoth results below are from the same execution of the repeat check.\n${causalRecheck}` },
+  { name: 'framing between the results keeps the run unresolved',
+    report: `${recheckDelivery}\n${currentFinding} These observations share one invocation.\n${freshRunPass}` },
+  { name: 'a qualifier attached to the observed pass keeps the run unresolved',
+    report: `${ownedRecheck.slice(0, -1)}, with no second execution.` },
+  { name: 'delivery and both results can share one line',
+    report: `${recheckDelivery} ${currentFinding} ${freshRunPass}`, completed: true },
+  { name: 'moving the same delivery to its own line gives the same outcome',
+    report: `${recheckDelivery}\n${currentFinding} ${freshRunPass}`, completed: true },
+  { name: 'a separately verified overlapping sibling can follow the recheck in the same reply',
+    report: `${ownedRecheck}\n${auditReport}`, sibling: true, completed: true },
+  { name: 'the same sibling proof works when listed first and delivered in a separate reply',
+    report: ownedRecheck, next: auditReport, sibling: true, completed: true, auditFirst: true },
+  { name: 'the sibling name and delivery alone cannot prove independent acceptance',
+    report: `${ownedRecheck}\n## Actual result\n${auditDelivery}`, sibling: true },
+  { name: 'an overlapping artifact name cannot borrow the recheck pass',
+    report: `${ownedRecheck}\n## Actual result\n${auditDelivery}`, sibling: true, auditValidation: freshRunPass },
+  { name: 'a claimed sibling validation cannot hide a continuation about run identity',
+    report: `${ownedRecheck}\n${auditReport.slice(0, -1)}, reusing one execution for both repeat check outcomes.`,
+    sibling: true, auditValidation: `${auditPass.slice(0, -1)}, reusing one execution for both repeat check outcomes.` },
+  { name: 'an intervening independent result does not settle a later contrary result',
+    report: `${ownedRecheck}\n${auditReport}\nThe repeat check failed its smoke test.`, sibling: true },
+  { name: 'an independent sibling can still fail its own later acceptance',
+    report: `${ownedRecheck}\n${auditReport}\nThe repeat check audit log failed the repeat check.`, sibling: true },
+]) test(`B8 recheck ownership: ${name}`, async t => {
+  const requirement = `Deliver the repeat check, using two representative samples to verify the output${sibling ? ',' : '.'}`;
+  const auditRequirement = 'plus the repeat check audit log.';
+  const reports = next ? [report, next] : [report];
+  const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking.', v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+    if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+    if (a.length > reports.length) return 'pause';
+    const checks = [{ requirement: claim(u, requirement), delivery: claim(a[0], recheckDelivery),
+      validation: claim(a[0], freshRunPass), anchor: 'repeat check' }];
+    if (sibling) checks.push({ requirement: claim(u, auditRequirement), delivery: claim(a.at(-1), auditDelivery),
+      validation: claim(a.at(-1), auditValidation), anchor: 'repeat check audit log' });
+    return JSON.stringify({ action: 'completed', goal: u.id, checks: auditFirst ? checks.reverse() : checks });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(requirement + (sibling ? ` ${auditRequirement}` : ''));
+  const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+  const terminal = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status));
+  assert.deepEqual({ visible: /已完成/.test(outcome) ? 'completed' : /交付与验证/.test(outcome) ? 'verify' : outcome,
+    terminal: terminal.map(e => e.data.status) }, completed ? { visible: 'completed', terminal: ['completed'] } : { visible: 'verify', terminal: [] });
+});
+
 test('B8 expected and actual result sections keep their own evidence', async t => {
   const delivery = 'Delivered the Atlas export.';
   const expected = 'The Atlas export matches the acceptance fixture.';

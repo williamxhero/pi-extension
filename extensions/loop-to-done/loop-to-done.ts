@@ -321,9 +321,12 @@ function clauses(text: string): string[] {
 }
 
 type Citation = { id: string; quote: string };
-type ProofSpan = { quote: string; start: number; end: number };
-type ReportSpan = ProofSpan & { peer?: ProofSpan };
+type SourceRange = { start: number; end: number };
+type ProofSpan = SourceRange & { quote: string };
+type ReportSpan = ProofSpan & { peer?: ProofSpan & { line: SourceRange } };
+type ReportStructure = { actualLabels: SourceRange[]; expected: SourceRange[] };
 type ProofCitation = Citation & ProofSpan;
+const sameExtent = (a: SourceRange, b: SourceRange) => a.start === b.start && a.end === b.end;
 const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
 
 function proofSpans(text: string, commas = false, base = 0): ProofSpan[] {
@@ -447,7 +450,7 @@ function observed(quote: string) {
     && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel(s.trimStart()));
 }
 
-function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): ReportSpan[] {
+function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure): ReportSpan[] {
   const spans: ReportSpan[] = [];
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
@@ -557,8 +560,14 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): R
       continue;
     }
     const expectedLabel = !prefix && (heading || label) && expectedTitle.test(title);
+    const lineRange = { start: offset, end: offset + line.length };
     if (actual) {
       report = "actual";
+      // Only boundaries that can establish actual proof are neutral framing.
+      if (outerLevel !== undefined || (!atx && label)) {
+        structure?.actualLabels.push(label?.[2]
+          ? { start: offset, end: bodyOffset + content.length - label[2].length } : lineRange);
+      }
       if (label?.[2]) addSuffix(label[2]);
       continue;
     }
@@ -571,7 +580,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): R
       if (mode === "contradiction") {
         // Keep the heading as context for every bounded finding, including
         // parts after a semicolon. Only the individual parts supply chronology.
-        const peer = { quote: content, start: bodyOffset, end: bodyOffset + content.length };
+        const peer = { quote: content, start: bodyOffset, end: bodyOffset + content.length, line: lineRange };
         spans.push(...proofSpans(content, false, bodyOffset).map(span => ({ ...span, peer })));
       }
       continue;
@@ -593,8 +602,10 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof"): R
         report = "expected";
         expectedLevel = outerLevel;
       }
+      structure?.expected.push(lineRange);
       continue;
     }
+    if (report === "expected") structure?.expected.push(lineRange);
     if (report === "actual" || (report === "mixed" && mode === "contradiction")) {
       spans.push(...proofSpans(line, false, offset));
     }
@@ -673,11 +684,16 @@ function deliveryEvidence(quote: string) {
 
 // A compound check must name the clause's object as the reported subject,
 // not just anywhere in the validation quote.
-function provesValidationObject(quote: string, object: string, siblings: string[]) {
+function provesValidationObject(quote: string, object: string, siblings: string[], whole = false) {
   const subject = objectText(quote);
   if (!subject.startsWith(object) || siblings.some(s => s.length > object.length && subject.startsWith(s))) return false;
   const predicate = subject.slice(object.length);
-  return /^(?:的)?(?:样例|样本|输出|验收|测试|验证|核验|校验|结果|已|均|都)*(?:通过|匹配|与预期一致|符合预期)|^\s+(?:(?:checks?|tests?|results?|outputs?)\s+)?(?:(?:has|have|was|were)\s+)?(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.test(predicate);
+  const outcome = /^(?:的)?(?:样例|样本|输出|验收|测试|验证|核验|校验|结果|已|均|都)*(?:通过|匹配|与预期一致|符合预期)|^\s+(?:(?:checks?|tests?|results?|outputs?)\s+)?(?:(?:has|have|was|were)\s+)?(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.exec(predicate);
+  if (!outcome) return false;
+  // A positive prefix can bind a validation to its subject, but cannot own
+  // an arbitrary continuation when resolving a different object's conflict.
+  const rest = predicate.slice(outcome[0].length);
+  return !whole || !rest || rest === " the acceptance fixture" || rest === " the fixture check";
 }
 
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
@@ -742,38 +758,46 @@ const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not repr
 const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
 const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(?: on the current run)?$`, "i");
 const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(?: on the current run)?$`, "i");
-const plainActualBoundary = new RegExp(String.raw`^[ \t\r\n]*\n {0,3}(?:(?:#{1,6}[ \t]+)?${actualResultTitle.source}[ \t]*[:：]|#{1,6}[ \t]+${actualResultTitle.source}(?:[ \t]+#+)?[ \t]*\r?\n)[ \t\r\n]*$`, "i");
-const reportWhitespace = /^[ \t\r\n]*$/;
-const separateExpectedReport = new RegExp(String.raw`^[ \t]*\r?\n(?:[ \t]*\r?\n)* {0,3}(?:(?:#{1,6}[ \t]+)?${expectedResultTitle.source}[ \t]*[:：][ \t]*|#{1,6}[ \t]+${expectedResultTitle.source}(?:[ \t]+#+)?[ \t]*)(?:\r?\n|$)`, "i");
 
-function supersedesSamplingFinding(source: string, pass: ProofSpan, finding: ReportSpan, artifact: string, siblings: string[]) {
-  if (finding.end > pass.start || !observed(finding.quote)) return false;
-  const lineStart = source.lastIndexOf("\n", finding.start - 1) + 1;
-  const prefix = source.slice(lineStart, finding.start);
-  const gap = source.slice(finding.end, pass.start);
-  // Check original text, not just the spans that survived report parsing.
-  // Only whitespace or an unqualified actual label can connect the outcomes.
-  if (!reportWhitespace.test(gap) && !plainActualBoundary.test(gap)) return false;
-  const tail = source.slice(pass.end);
-  // A line break is not enough to detach qualifying prose. A subsequent
-  // independently labeled non-actual report can be ignored, not a continuation.
-  if (!reportWhitespace.test(tail) && (!separateExpectedReport.test(tail) || actualSpans(tail, "contradiction").length)) return false;
-
+function samplingFindingRange(finding: ReportSpan, artifact: string, siblings: string[]): SourceRange | undefined {
+  if (!observed(finding.quote)) return;
   const assertion = withoutSeparator(finding.quote);
   if (finding.peer) {
-    // The established peer-label case can implicate both exact names. Require
-    // a complete, quality-only payload and preserve both scopes in the check.
-    if (finding.peer.start !== finding.start || finding.peer.end !== finding.end || !/^ {0,3}#{1,6}[ \t]+$/.test(prefix)) return false;
+    // The established peer-label case can implicate both exact names. Only
+    // the complete, quality-only heading can account for that source range.
+    if (!sameExtent(finding.peer, finding)) return;
     const labeled = /^([^:：]+)[:：][ \t]*(.+)$/.exec(assertion);
     const label = labeled && plainPeerLabel.exec(labeled[1])?.[1];
     const payload = labeled && plainSamplingFinding.exec(labeled[2]);
-    return !!label && !!payload && label.toLowerCase() === artifact && siblings.includes(objectText(payload[1]));
+    if (label?.toLowerCase() === artifact && payload && siblings.includes(objectText(payload[1]))) return finding.peer.line;
+    return;
   }
-  if (!reportWhitespace.test(prefix) && !plainActualBoundary.test(`\n${prefix}`)) return false;
   // In the causal form, “failed” can be waived only when the entire predicate
   // describes sampling for this exact artifact, with no independent failure.
   const failure = causalSamplingFailure.exec(assertion) ?? plainSamplingFinding.exec(assertion);
-  return !!failure && objectText(failure[1]) === artifact;
+  if (failure && objectText(failure[1]) === artifact) return finding;
+}
+
+function accountsForSamplingRecheck(source: string, structure: ReportStructure, pass: ProofSpan,
+  findings: ReportSpan[], artifact: string, siblings: string[], groundedClaims: SourceRange[]) {
+  const owned = [...groundedClaims, pass, ...structure.actualLabels];
+  for (const finding of findings) {
+    const range = samplingFindingRange(finding, artifact, siblings);
+    if (!range || finding.end > pass.start) return false;
+    owned.push(range);
+  }
+  // An expected section outside the outcome pair is not an actual result.
+  // Inside the pair it cannot settle whether text qualifies either outcome.
+  const first = findings[0].start;
+  owned.push(...structure.expected.filter(range => range.end <= first || range.start >= pass.end));
+  // Unowned source text anywhere in this report can qualify a run, delivery,
+  // or result. Neither line breaks nor omission from the report scan own it.
+  let end = 0;
+  for (const range of owned.sort((a, b) => a.start - b.start)) {
+    if (range.start > end && source.slice(end, range.start).trim()) return false;
+    end = Math.max(end, range.end);
+  }
+  return !source.slice(end).trim();
 }
 
 // Scope exemption is a full-assertion match, not a failure keyword at the
@@ -1162,7 +1186,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const siblings = [...requirements.values()].flatMap(r => r.binding?.object ?? []);
     const covered = new Set<string>();
     const used: ProofCitation[] = [];
-    const links: string[] = [];
+    const proofs: {
+      requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; anchor: string;
+      object?: string; artifact?: string; contextual: boolean; counted: boolean; representative: boolean; freshRun: boolean;
+      owned: ProofCitation[];
+    }[] = [];
     for (const check of v.checks) {
       if (!isRecord(check)) return verify;
       const requirement = citeProof(check.requirement, "user");
@@ -1195,42 +1223,20 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const observedProof = (ref: ProofCitation) => observedSpans(row(ref.id, "assistant")!.text)
         .find(p => p.start <= ref.start && p.end >= ref.end && !contrary(p.quote));
       const assertion = observedProof(validation);
-      if (!observedProof(delivery) || !assertion) return verify;
-      const sample = artifact && assertion.start === validation.start && assertion.end === validation.end
-        ? samplingResult(assertion, artifact, contextual) : undefined;
+      const delivered = observedProof(delivery);
+      if (!delivered || !assertion) return verify;
+      const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
-      // Classify the full row before applying the citation offset: headings
-      // and fences outside the scanned range still determine what is actual.
-      const hasContradiction = branchRows.slice(branchIndex.get(validation.id)!).some(r => {
-        if (r.role !== "assistant") return false;
-        if (r.partial) return true;
-        const sameRow = r.id === validation.id;
-        return actualSpans(r.text, "contradiction").some(span => {
-          const { quote, start, peer } = span;
-          if (!contrary(quote)) return false;
-          const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
-          const namesObject = !!binding.object && subjects.has(binding.object);
-          if (exclusive && binding.object && !namesObject) return false;
-          const context = peer?.quote ?? quote;
-          const qualityFinding = representative && nonrepresentative.test(quote);
-          const relevant = namesObject || related(anchor, context) || related(artifact, context)
-            || (!!peer && related(binding.object, objectText(context)))
-            || ((contextual || requested.length > 0) && /样例|样本|标题|标签|验收|\bsamples?\b/i.test(context))
-            || qualityFinding;
-          // For counted sampling, offsets establish sequence, not a new run.
-          // “A fresh run” distinguishes the pass from an earlier finding, but
-          // not from a finding that could be about that very fresh run.
-          if (sameRow && sample) {
-            const superseded = qualityFinding && sample.freshRun && artifact
-              && supersedesSamplingFinding(r.text, validation, span, artifact, siblings);
-            return (contextual || relevant) && !superseded;
-          }
-          return (sameRow && contextual) || ((!sameRow || start >= validation.end) && relevant);
-        });
-      });
-      if (hasContradiction) return verify;
+      // A proof can satisfy its requirement without accounting for its whole
+      // assertion. Only a full, exact claim can be subtracted from a recheck.
+      const owned: ProofCitation[] = [];
+      if ((artifact || (binding.object && reportedDelivery?.object === binding.object && !reportedDelivery.label))
+        && sameExtent(delivered, delivery)) owned.push(delivery);
+      if (sample || (binding.object && !contextual && sameExtent(assertion, validation)
+        && provesValidationObject(validation.quote, binding.object, siblings, true))) owned.push(validation);
+      proofs.push({ requirement, delivery, validation, anchor, object: binding.object, artifact, contextual,
+        counted: requested.length > 0, representative, freshRun: sample?.freshRun === true, owned });
       covered.add(key(requirement)); used.push(delivery, validation);
-      links.push(`[${requirement.id} → ${delivery.id} / ${validation.id}]`);
     }
     if (v.ignored !== undefined && !Array.isArray(v.ignored)) return verify;
     for (const item of v.ignored ?? []) {
@@ -1250,6 +1256,37 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       covered.add(key(requirement));
     }
     if ([...requirements.keys()].some(id => !covered.has(id))) return verify;
+
+    // Ground every pair first so sibling ownership never depends on the
+    // judge's check order. Each pair still has to survive its own conflicts.
+    const claims = proofs.flatMap(p => p.owned);
+    for (const { validation, anchor, object, artifact, contextual, counted, representative, freshRun } of proofs) {
+      const contrary = (s: string) => acceptanceFailure.test(s) || completionRegression.test(s)
+        || (representative && nonrepresentative.test(s));
+      for (const r of branchRows.slice(branchIndex.get(validation.id)!)) {
+        if (r.role !== "assistant") continue;
+        if (r.partial) return verify;
+        const sameRow = r.id === validation.id;
+        const structure: ReportStructure | undefined = sameRow && freshRun ? { actualLabels: [], expected: [] } : undefined;
+        const findings = actualSpans(r.text, "contradiction", structure).filter(span => {
+          const { quote, start, peer } = span;
+          if (!contrary(quote)) return false;
+          const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
+          const namesObject = !!object && subjects.has(object);
+          if (exclusive && object && !namesObject) return false;
+          const context = peer?.quote ?? quote;
+          const relevant = namesObject || related(anchor, context) || related(artifact, context)
+            || (!!peer && related(object, objectText(context)))
+            || ((contextual || counted) && /样例|样本|标题|标签|验收|\bsamples?\b/i.test(context))
+            || (representative && nonrepresentative.test(quote));
+          if (sameRow && counted) return contextual || relevant;
+          return (sameRow && contextual) || ((!sameRow || start >= validation.end) && relevant);
+        });
+        if (findings.length && !(structure && artifact && representative && findings.every(f => nonrepresentative.test(f.quote))
+          && accountsForSamplingRecheck(r.text, structure, validation, findings, artifact, siblings, claims.filter(c => c.id === r.id)))) return verify;
+      }
+    }
+    const links = proofs.map(({ requirement, delivery, validation }) => `[${requirement.id} → ${delivery.id} / ${validation.id}]`);
     return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
   }
   if (action === "blocked") {
