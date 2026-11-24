@@ -1433,6 +1433,8 @@ test('B8 expected and actual result sections keep their own evidence', async t =
       `${delivery}\nExample report format:\n- \`\`\`text\n  Sample format.\n\`\`\`\n\n## Actual result\n${passed}`, passed],
     ['B8 context: a Markdown list example cannot prove an actual pass',
       `${delivery}\n- Example report format:\n  ## Actual result\n  ${passed}`, passed],
+    ['an indented expectation between an example label and fence keeps the pass inside the example',
+      `${delivery}\nExample report format:\n    Expected result:\n~~~text\nFixture output.\n~~~\n## Actual result:\n${passed}`, passed],
     ['B8 context: a fence after example prose does not bound the whole example',
       `${delivery}\nExample report format:\nSample format.\n\`\`\`text\nSample output.\n\`\`\`\n\n## Actual result\n${passed}`, passed],
     ['B8 context: an indented heading cannot bound a fenced example',

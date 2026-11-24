@@ -562,9 +562,6 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const actual = (section || possibleHeading) && actualTitle.test(title);
     const nonActualMarker = (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title));
     if (continuesParagraph && nonActualMarker) ambiguousContinuation = true;
-    // An indented marker can qualify the attached prose, but cannot own it
-    // as a trusted section. Leave it visible to the contradiction scan.
-    if (ambiguousContinuation && mode === "proof") continue;
     // Only a label on the tracked item's own marker can own its indented
     // body. A nested label or lazy dedent doesn't prove that same extent.
     if (list && nonActualMarker) {
@@ -594,6 +591,9 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       }
       example = undefined;
     }
+    // An indented marker can interrupt example/fence adjacency without making
+    // the attached prose citable. Keep it visible to the contradiction scan.
+    if (ambiguousContinuation && mode === "proof") continue;
     if (section && exampleTitle.test(title)) {
       example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
