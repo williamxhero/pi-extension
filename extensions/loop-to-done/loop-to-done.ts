@@ -324,7 +324,7 @@ type Citation = { id: string; quote: string };
 type SourceRange = { start: number; end: number };
 type ProofSpan = SourceRange & { quote: string };
 type ReportSpan = ProofSpan & { peer?: ProofSpan & { line: SourceRange } };
-type ReportStructure = { actualLabels: SourceRange[]; expected: SourceRange[] };
+type ReportStructure = { actualLabels: SourceRange[]; nonActual: SourceRange[] };
 type ProofCitation = Citation & ProofSpan;
 const sameExtent = (a: SourceRange, b: SourceRange) => a.start === b.start && a.end === b.end;
 const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
@@ -458,7 +458,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
   let fence: { marker: string; quoted: boolean; boundsExample: boolean } | undefined;
   let uncertainFence = false;
   let afterQuote = false;
-  let list: { indent: number; certain: boolean; nonActualLabel?: boolean } | undefined;
+  let list: { indent: number; certain: boolean; labelScope?: "contained" | "ambiguous" } | undefined;
   let paragraph = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     // Strip the line ending, not whitespace on the delimiter itself.
@@ -479,6 +479,15 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const trimmed = line.trim();
     const indent = /^ */.exec(line)![0].length;
     const atBlockIndent = /^ {0,3}\S/.test(line);
+    const lineRange = { start: offset, end: offset + line.length };
+    // At a block boundary outside a list, four columns start literal code
+    // (a leading tab advances to at least column four). Its labels and fence
+    // markers are data. Own only this line; a dedent is scanned normally.
+    if (!list && !paragraph && !afterQuote && !uncertainFence && /^(?: {4}| {0,3}\t)/.test(line)) {
+      structure?.nonActual.push(lineRange);
+      if (example) example.next = undefined;
+      continue;
+    }
     // Track only the containing list's content indent. A blank line alone
     // doesn't end a list, and a dedented paragraph may be a lazy continuation.
     const prefix = /^(?:(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/.exec(trimmed)?.[0] ?? "";
@@ -526,9 +535,10 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const rule = atBlockIndent && /^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(trimmed);
     const item = !rule && /^ {0,3}([-+*]|\d{1,9}[.)])([ \t]+|$)/.exec(line);
     if (list && atBlockIndent && indent < list.indent && (!paragraph || heading || rule || prefix || item)) list = undefined;
-    if (!list && item) {
-      const [, marker, gap] = item;
-      const hasBody = item[0].length < line.length;
+    const startsItem = !list && item;
+    if (startsItem) {
+      const [, marker, gap] = startsItem;
+      const hasBody = startsItem[0].length < line.length;
       const padding = hasBody && /^ {1,4}$/.test(gap) ? gap.length : 1;
       list = { indent: indent + marker.length + padding,
         certain: !gap.includes("\t") && (!paragraph || (hasBody && /^(?:[-+*]|1[.)])$/.test(marker))) };
@@ -546,10 +556,23 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const possibleHeading = mode === "contradiction" && headingLevel !== undefined && !list?.certain;
     const section = outer && (atx || label);
     const actual = (section || possibleHeading) && actualTitle.test(title);
-    // A label inside a list can make its contents unsafe as proof, but
-    // cannot give them (or the following paragraph) a report-wide exemption.
-    if (list && (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title))) list.nonActualLabel = true;
-    if (mode === "proof" && list?.nonActualLabel) continue;
+    // Only a label on the tracked item's own marker can own its indented
+    // body. A nested label or lazy dedent doesn't prove that same extent.
+    if (list && (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title))) {
+      // Expected and Actual may both be reported in one item. Only an
+      // explicit example owns the whole body as a non-actual payload.
+      list.labelScope ??= exampleTitle.test(title) && startsItem && list.certain
+        && startsItem[0].trimStart() === prefix && /^ {1,4}$/.test(startsItem[2]) ? "contained" : "ambiguous";
+    }
+    if (list?.labelScope) {
+      if (!startsItem && indent < list.indent) list.labelScope = "ambiguous";
+      if (list.labelScope === "contained") {
+        structure?.nonActual.push(lineRange);
+        continue;
+      }
+      if (mode === "proof") continue;
+    }
+    if (mode === "proof" && !list && !atBlockIndent) continue;
     const wasExample = example !== undefined;
     if (example) {
       const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;
@@ -567,7 +590,6 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       continue;
     }
     const expectedLabel = section && expectedTitle.test(title);
-    const lineRange = { start: offset, end: offset + line.length };
     if (actual) {
       report = "actual";
       // Only boundaries that can establish actual proof are neutral framing.
@@ -609,10 +631,10 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
         report = "expected";
         expectedLevel = outerLevel;
       }
-      structure?.expected.push(lineRange);
+      structure?.nonActual.push(lineRange);
       continue;
     }
-    if (report === "expected") structure?.expected.push(lineRange);
+    if (report === "expected") structure?.nonActual.push(lineRange);
     if (report === "actual" || (report === "mixed" && mode === "contradiction")) {
       spans.push(...proofSpans(line, false, offset));
     }
@@ -794,10 +816,10 @@ function accountsForSamplingRecheck(source: string, structure: ReportStructure, 
     if (!range || finding.end > pass.start) return false;
     owned.push(range);
   }
-  // An expected section outside the outcome pair is not an actual result.
+  // Proven non-actual text outside the outcome pair is not an actual result.
   // Inside the pair it cannot settle whether text qualifies either outcome.
   const first = findings[0].start;
-  owned.push(...structure.expected.filter(range => range.end <= first || range.start >= pass.end));
+  owned.push(...structure.nonActual.filter(range => range.end <= first || range.start >= pass.end));
   // Unowned source text anywhere in this report can qualify a run, delivery,
   // or result. Neither line breaks nor omission from the report scan own it.
   let end = 0;
@@ -1275,7 +1297,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         if (r.role !== "assistant") continue;
         if (r.partial) return verify;
         const sameRow = r.id === validation.id;
-        const structure: ReportStructure | undefined = sameRow && freshRun ? { actualLabels: [], expected: [] } : undefined;
+        const structure: ReportStructure | undefined = sameRow && freshRun ? { actualLabels: [], nonActual: [] } : undefined;
         const findings = actualSpans(r.text, "contradiction", structure).filter(span => {
           const { quote, start, peer } = span;
           if (!contrary(quote)) return false;
