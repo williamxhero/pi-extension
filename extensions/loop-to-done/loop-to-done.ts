@@ -483,7 +483,9 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // At a block boundary outside a list, four columns start literal code
     // (a leading tab advances to at least column four). Its labels and fence
     // markers are data. Own only this line; a dedent is scanned normally.
-    if (!list && !paragraph && !afterQuote && !uncertainFence && /^(?: {4}| {0,3}\t)/.test(line)) {
+    const outerIndentedLine = !list && !afterQuote && !uncertainFence && /^(?: {4}| {0,3}\t)/.test(line);
+    const continuesParagraph = outerIndentedLine && paragraph;
+    if (outerIndentedLine && !continuesParagraph) {
       structure?.nonActual.push(lineRange);
       if (example) example.next = undefined;
       continue;
@@ -572,7 +574,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       }
       if (mode === "proof") continue;
     }
-    if (mode === "proof" && !list && !atBlockIndent) continue;
+    if (mode === "proof" && !list && !atBlockIndent && !continuesParagraph) continue;
     const wasExample = example !== undefined;
     if (example) {
       const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;

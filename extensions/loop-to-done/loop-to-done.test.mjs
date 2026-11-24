@@ -1474,6 +1474,8 @@ test('B8 expected and actual result sections keep their own evidence', async t =
     ['a later actual failure contradicts the selected pass', `${report}\nActual result:\n${passed}\n${failed}`, passed],
     ['a later expected failure does not contradict the actual pass', `${report}\nActual result:\n${passed}\nExpected result:\n${failed}`, passed, true],
     ['a standalone example failure does not contradict the actual pass', `${report}\nActual result:\n${passed}\nExample report format:\n${failed}`, passed, true],
+    ['an indented paragraph continuation supplies observed acceptance', `${delivery}\n    ${passed}`, passed, true],
+    ['the same indented pass after a blank line is code, not acceptance', `${delivery}\n\n    ${passed}`, passed],
     ['B8 local container: an indented expected pass is not acceptance',
       `${delivery}\n\n    Expected result:\n    ${passed}`, passed],
     ['B8 local container: a failure inside a list example does not contradict an observed pass',
