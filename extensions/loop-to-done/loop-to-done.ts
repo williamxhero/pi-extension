@@ -460,6 +460,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
   let afterQuote = false;
   let list: { indent: number; certain: boolean; labelScope?: "contained" | "ambiguous" } | undefined;
   let paragraph = false;
+  let ambiguousContinuation = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     // Strip the line ending, not whitespace on the delimiter itself.
     const line = raw.replace(/\r?\n$/, "");
@@ -485,6 +486,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // markers are data. Own only this line; a dedent is scanned normally.
     const outerIndentedLine = !list && !afterQuote && !uncertainFence && /^(?: {4}| {0,3}\t)/.test(line);
     const continuesParagraph = outerIndentedLine && paragraph;
+    if (!continuesParagraph) ambiguousContinuation = false;
     if (outerIndentedLine && !continuesParagraph) {
       structure?.nonActual.push(lineRange);
       if (example) example.next = undefined;
@@ -558,9 +560,14 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const possibleHeading = mode === "contradiction" && headingLevel !== undefined && !list?.certain;
     const section = outer && (atx || label);
     const actual = (section || possibleHeading) && actualTitle.test(title);
+    const nonActualMarker = (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title));
+    if (continuesParagraph && nonActualMarker) ambiguousContinuation = true;
+    // An indented marker can qualify the attached prose, but cannot own it
+    // as a trusted section. Leave it visible to the contradiction scan.
+    if (ambiguousContinuation && mode === "proof") continue;
     // Only a label on the tracked item's own marker can own its indented
     // body. A nested label or lazy dedent doesn't prove that same extent.
-    if (list && (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title))) {
+    if (list && nonActualMarker) {
       // Expected and Actual may both be reported in one item. Only an
       // explicit example owns the whole body as a non-actual payload.
       list.labelScope ??= exampleTitle.test(title) && startsItem && list.certain
