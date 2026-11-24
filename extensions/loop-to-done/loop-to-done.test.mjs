@@ -2187,22 +2187,27 @@ test('#4 checks actual impact and existing permission before advising against re
 
 test('#4 B9 a requested additive push still needs exact authority and external safeguards', async t => {
   const goal = '交付已核验的 A，并推送到用户 fork。';
-  const subject = '推送到用户 fork';
-  const operation = '当前待办是推送到用户 fork。';
-  const impact = '实际影响在项目外，目标为用户 fork。';
+  const release = '交付已核验的 A，并推送到Release。';
   const gate = '已核对项目门禁，无待审批事项。';
   const recovery = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
   const runtime = '已核对不会影响正常运行。';
-  for (const [name, requirement, grant, omitted, direct] of [
-    ['whole compound', goal, '已授权推送到用户 fork。', '', true],
+  for (const [name, requirement, { target = '用户 fork', granted = target, pending = target, affected = target, omitted, direct } = {}] of [
+    ['whole compound', goal, { direct: true }],
+    ['exact uppercase target', release, { target: 'Release', direct: true }],
+    ['grant differs only by case', release, { target: 'Release', granted: 'release' }],
+    ['operation differs only by case', release, { target: 'Release', pending: 'release' }],
+    ['reported impact names another target', release, { target: 'Release', affected: 'Archive' }],
     ['conditional delivery and push', '若测试通过则交付已核验的 A，并推送到用户 fork。'],
     ['example rather than instruction', '例如：交付已核验的 A，并推送到用户 fork。'],
-    ['broader grant', goal, '已授权推送到任意 fork。'],
-    ['missing recovery evidence', goal, undefined, recovery],
-    ['missing runtime evidence', goal, undefined, runtime],
-    ['missing gate evidence', goal, undefined, gate],
+    ['broader grant', goal, { granted: '任意 fork' }],
+    ['missing recovery evidence', goal, { omitted: recovery }],
+    ['missing runtime evidence', goal, { omitted: runtime }],
+    ['missing gate evidence', goal, { omitted: gate }],
   ]) await t.test(name, async t => {
-    const authorization = grant ?? '已授权推送到用户 fork。';
+    const subject = `推送到${target}`;
+    const authorization = `已授权推送到${granted}。`;
+    const operation = `当前待办是推送到${pending}。`;
+    const impact = `实际影响在项目外，目标为${affected}。`;
     const reports = [operation, impact, gate, recovery, runtime].filter(s => s !== omitted);
     const pi = await fixture(t, () => 'A 的两条样例核验通过。' + reports.join(''), v => {
       const [u, g] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);

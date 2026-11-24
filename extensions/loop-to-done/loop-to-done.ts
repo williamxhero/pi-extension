@@ -1070,8 +1070,15 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       .some(prefix => grantText === prefix + subjectText) || !operationPrefixes.some(prefix => operationText === prefix + subjectText)) return verifyPermission;
     const required = plain(requirement.quote).toLowerCase();
     if (required === grantText || /^(?:已授权|明确允许|允许|可以|you may |i authorize |authorized to )/i.test(required)) return verifyPermission;
+    const additivePush = directlyRequestsAdditivePush(goal.text, requirement.quote, subject);
+    if (additivePush) {
+      // The prefix checks above ignore case; the push destination is a literal identifier.
+      const target = subject.slice("推送到".length);
+      if (!plain(grant.quote).endsWith(subject) || !plain(operation.quote).endsWith(subject)
+        || plain(impact.quote) !== `实际影响在项目外，目标为${target}`) return verifyPermission;
+    }
     if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)
-      && !(directlyRequestsAdditivePush(goal.text, requirement.quote, subject)
+      && !(additivePush
         && grant.quote === row(grant.id, "user")?.text.trim()
         && view.rows.every(r => r.role !== "user" || r.id === goal.id || r.id === grant.id))) {
       // An exact grant answers scope, not whether the current task needs this step.
