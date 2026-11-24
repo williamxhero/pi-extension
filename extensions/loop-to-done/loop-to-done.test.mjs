@@ -2200,6 +2200,10 @@ test('#4 a follow-up leaves a compound push dependent on observed necessity', as
     ['matching target with necessity', '实际影响在项目外，目标为用户 fork。', true, true],
     ['conflicting target with necessity', '实际影响在项目外，目标为Archive。', true, false],
     ['unsupported explicit target with necessity', '实际影响在项目外，目标为Archive/release。', true, false],
+    ['actual Will target conflicts with generic citation', '实际影响在项目外。', true, false, '实际影响在项目外，目标为Will。'],
+    ['projected Will target is not an actual conflict', '实际影响在项目外。', true, true, '预计实际影响在项目外，目标为Will。'],
+    ['question about Will is not an actual conflict', '实际影响在项目外。', true, true, '实际影响在项目外，目标为Will？'],
+    ['fenced target cannot hide a subsequent actual conflict', '实际影响在项目外。', true, false, '\n```\n实际影响在项目外，目标为用户 fork。\n```\n实际影响在项目外，目标为Will。'],
     ['generic citation alongside a conflicting target', '实际影响在项目外。', true, false, '实际影响在项目外，目标为Archive/release。'],
   ]) await t.test(name, async t => {
     const pi = await fixture(t, () => operation + impact + otherImpact + gate + recovery + runtime + necessity, v => {
@@ -2226,6 +2230,8 @@ test('#4 B9 a requested additive push still needs exact authority and external s
   const runtime = '已核对不会影响正常运行。';
   for (const [name, requirement, { target = '用户 fork', granted = target, pending = target, affected = target, omitted, direct } = {}] of [
     ['whole compound', goal, { direct: true }],
+    ['literal Will target', '交付已核验的 A，并推送到Will。', { target: 'Will', direct: true }],
+    ['impact differs only by case', '交付已核验的 A，并推送到Will。', { target: 'Will', affected: 'will' }],
     ['exact uppercase target', release, { target: 'Release', direct: true }],
     ['grant differs only by case', release, { target: 'Release', granted: 'release' }],
     ['operation differs only by case', release, { target: 'Release', pending: 'release' }],

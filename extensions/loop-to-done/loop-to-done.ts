@@ -1059,8 +1059,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       || !before(goal.id, latest.id) || !before(grant.id, latest.id) || [operation, impact, gate].some(c => c.id !== latest.id)) return verifyPermission;
     // A question is not a grant (or a confirmed scope/gate fact). Check
     // the cited punctuation before normalizing the literal phrases.
-    const observedReports = observedSpans(latest.text);
-    if ([requirement, grant, operation].some(c => questioned(c.quote)) || ![impact, gate].every(c => observedReports.some(p => p.quote === c.quote))) return verifyPermission;
+    const reports = actualSpans(latest.text);
+    const hasObserved = (quote: string) => reports.some(p => p.quote === quote) && observed(quote);
+    if ([requirement, grant, operation].some(c => questioned(c.quote)) || !hasObserved(gate.quote)) return verifyPermission;
     const plain = withoutSeparator;
     const subjectText = subject.toLowerCase();
     const grantText = plain(grant.quote).toLowerCase();
@@ -1079,10 +1080,12 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const bareImpact = "实际影响在项目外";
       const namedPrefix = `${bareImpact}，目标为`;
       const matchesImpact = (text: string) => text === namedPrefix + target || (!additiveEligible && text === bareImpact);
+      // The exact predicate asserts actual impact; its destination is data, not prediction prose.
+      const assertions = reports.filter(({ quote }) => !questioned(quote));
       if (!plain(grant.quote).endsWith(subject) || !plain(operation.quote).endsWith(subject)
-        || !matchesImpact(plain(impact.quote))
-        || observedReports.some(({ quote }) => quote.startsWith(namedPrefix) && !matchesImpact(plain(quote)))) return verifyPermission;
-    }
+        || !assertions.some(({ quote }) => quote === impact.quote && matchesImpact(plain(quote)))
+        || assertions.some(({ quote }) => quote.startsWith(namedPrefix) && !matchesImpact(plain(quote)))) return verifyPermission;
+    } else if (!hasObserved(impact.quote)) return verifyPermission;
     if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)
       && !additiveEligible) {
       // An exact grant answers scope, not whether the current task needs this step.
