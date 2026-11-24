@@ -458,7 +458,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
   let fence: { marker: string; quoted: boolean; boundsExample: boolean } | undefined;
   let uncertainFence = false;
   let afterQuote = false;
-  let list: { indent: number; certain: boolean } | undefined;
+  let list: { indent: number; certain: boolean; nonActualLabel?: boolean } | undefined;
   let paragraph = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     // Strip the line ending, not whitespace on the delimiter itself.
@@ -490,8 +490,9 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // Without an independent boundary, bare prose may still belong to a
     // quote. Don't interpret lazy continuations as evidence or section labels.
     const independentHeading = heading && (!list || indent < list.indent);
-    if (mode === "proof" && afterQuote && !quoted && !independentHeading && !opening) continue;
-    afterQuote = quoted;
+    const quoteContinuation = afterQuote && !quoted && !independentHeading && !opening;
+    if (mode === "proof" && quoteContinuation) continue;
+    afterQuote = quoted || quoteContinuation;
     // Quote delimiters never set the reading mode for unquoted findings.
     // For proof, retain only the simple quote/fence form; don't infer closure
     // of a nested container or resume proof after an uncertain delimiter.
@@ -540,9 +541,15 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       continue;
     }
     const headingLevel = heading?.[1].length;
-    const outerLevel = list ? undefined : headingLevel;
+    const outer = atBlockIndent && !prefix && !list && !quoteContinuation;
+    const outerLevel = outer ? headingLevel : undefined;
     const possibleHeading = mode === "contradiction" && headingLevel !== undefined && !list?.certain;
-    const actual = atBlockIndent && !prefix && (outerLevel !== undefined || possibleHeading || (!atx && label)) && actualTitle.test(title);
+    const section = outer && (atx || label);
+    const actual = (section || possibleHeading) && actualTitle.test(title);
+    // A label inside a list can make its contents unsafe as proof, but
+    // cannot give them (or the following paragraph) a report-wide exemption.
+    if (list && (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title))) list.nonActualLabel = true;
+    if (mode === "proof" && list?.nonActualLabel) continue;
     const wasExample = example !== undefined;
     if (example) {
       const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;
@@ -555,16 +562,16 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       }
       example = undefined;
     }
-    if ((atx || label) && exampleTitle.test(title)) {
+    if (section && exampleTitle.test(title)) {
       example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
     }
-    const expectedLabel = !prefix && (heading || label) && expectedTitle.test(title);
+    const expectedLabel = section && expectedTitle.test(title);
     const lineRange = { start: offset, end: offset + line.length };
     if (actual) {
       report = "actual";
       // Only boundaries that can establish actual proof are neutral framing.
-      if (outerLevel !== undefined || (!atx && label)) {
+      if (section) {
         structure?.actualLabels.push(label?.[2]
           ? { start: offset, end: bodyOffset + content.length - label[2].length } : lineRange);
       }
@@ -587,7 +594,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     }
     // Only skip a prefix known to be expected. In mixed continuation text,
     // another inline label cannot discard a possible finding before it.
-    if (atBlockIndent && !prefix && (report === "expected" || expectedLabel)) {
+    if (outer && (report === "expected" || expectedLabel)) {
       const suffix = inlineActualSuffix(expectedLabel && label ? label[2] : content);
       if (suffix !== undefined) {
         // Neither the suffix nor a following line is proven actual, but
@@ -684,16 +691,17 @@ function deliveryEvidence(quote: string) {
 
 // A compound check must name the clause's object as the reported subject,
 // not just anywhere in the validation quote.
-function provesValidationObject(quote: string, object: string, siblings: string[], whole = false) {
+function validationBinding(quote: string, object: string, siblings: string[]) {
   const subject = objectText(quote);
-  if (!subject.startsWith(object) || siblings.some(s => s.length > object.length && subject.startsWith(s))) return false;
+  if (!subject.startsWith(object) || siblings.some(s => s.length > object.length && subject.startsWith(s))) return;
   const predicate = subject.slice(object.length);
   const outcome = /^(?:的)?(?:样例|样本|输出|验收|测试|验证|核验|校验|结果|已|均|都)*(?:通过|匹配|与预期一致|符合预期)|^\s+(?:(?:checks?|tests?|results?|outputs?)\s+)?(?:(?:has|have|was|were)\s+)?(?:pass(?:ed|es)?|match(?:ed|es)?|verified|confirmed)\b/i.exec(predicate);
-  if (!outcome) return false;
+  if (!outcome) return;
   // A positive prefix can bind a validation to its subject, but cannot own
   // an arbitrary continuation when resolving a different object's conflict.
   const rest = predicate.slice(outcome[0].length);
-  return !whole || !rest || rest === " the acceptance fixture" || rest === " the fixture check";
+  const reference = /^ (?:the|its) (acceptance fixture|fixture check)$/.exec(rest);
+  return { whole: !rest || (!!reference && !siblings.includes(reference[1])) };
 }
 
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
@@ -1209,9 +1217,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const artifact = requested.length ? samplingArtifact(activeQuote, binding.object, reportedDelivery) : undefined;
       const contextual = !related(anchor, validation.quote);
       const object = (compound || siblings.length > 1 || binding.checked) ? binding.object : undefined;
+      const bound = binding.object && validationBinding(validation.quote, binding.object, siblings);
       if ((compound && (!object || siblings.filter(s => s === object).length !== 1))
         || (object && (reportedDelivery?.label || reportedDelivery?.object !== object
-          || ((!requested.length || contextual) && !provesValidationObject(validation.quote, object, siblings))))) return verify;
+          || ((!requested.length || contextual) && !bound)))) return verify;
       if (contextual && (!reportedDelivery?.contextual || artifact !== anchor
         || !adjacentValidation(row(validation.id, "assistant")!, delivery, validation, anchor, requirement.quote))) return verify;
       if ((!contextual && !/交付|实现|生成|导出为|已提供|产物|已输出|保持|未改动|delivered|implemented|created|generated|produced|artifact|unchanged/i.test(delivery.quote))
@@ -1232,8 +1241,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const owned: ProofCitation[] = [];
       if ((artifact || (binding.object && reportedDelivery?.object === binding.object && !reportedDelivery.label))
         && sameExtent(delivered, delivery)) owned.push(delivery);
-      if (sample || (binding.object && !contextual && sameExtent(assertion, validation)
-        && provesValidationObject(validation.quote, binding.object, siblings, true))) owned.push(validation);
+      if (sample || (bound && bound.whole && !contextual && sameExtent(assertion, validation))) owned.push(validation);
       proofs.push({ requirement, delivery, validation, anchor, object: binding.object, artifact, contextual,
         counted: requested.length > 0, representative, freshRun: sample?.freshRun === true, owned });
       covered.add(key(requirement)); used.push(delivery, validation);

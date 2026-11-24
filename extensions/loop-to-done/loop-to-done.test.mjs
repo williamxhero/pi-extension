@@ -1309,6 +1309,8 @@ const auditPass = 'The repeat check audit log matches the acceptance fixture.';
 const causalRecheck = `The repeat check failed because its samples were not representative on the current run; ${freshRunPass}`;
 const ownedRecheck = `${recheckDelivery}\n## Actual result\n${currentFinding} ${freshRunPass}`;
 const auditReport = `## Actual result\n${auditDelivery} ${auditPass}`;
+const sameExecution = 'Both outcomes above actually came from the same execution.';
+const possessivePass = 'The repeat check audit log matches its acceptance fixture.';
 for (const { name, report, completed = false, sibling = false, next, auditValidation = auditPass, auditFirst = false } of [
   { name: 'framing before both results can tie them to one execution',
     report: `${recheckDelivery}\n## Actual result\nBoth results below are from the same execution of the repeat check.\n${causalRecheck}` },
@@ -1316,6 +1318,9 @@ for (const { name, report, completed = false, sibling = false, next, auditValida
     report: `${recheckDelivery}\n${currentFinding} These observations share one invocation.\n${freshRunPass}` },
   { name: 'a qualifier attached to the observed pass keeps the run unresolved',
     report: `${ownedRecheck.slice(0, -1)}, with no second execution.` },
+  ...[['code-indented expected label', '    Expected result:\n\n'], ['no label', ''], ['outer expected label', 'Expected result:\n\n']]
+    .map(([name, label]) => ({ name: `trailing provenance with ${name}`, report: `${ownedRecheck}\n\n${label}${sameExecution}`,
+      completed: name === 'outer expected label' })),
   { name: 'delivery and both results can share one line',
     report: `${recheckDelivery} ${currentFinding} ${freshRunPass}`, completed: true },
   { name: 'moving the same delivery to its own line gives the same outcome',
@@ -1324,6 +1329,16 @@ for (const { name, report, completed = false, sibling = false, next, auditValida
     report: `${ownedRecheck}\n${auditReport}`, sibling: true, completed: true },
   { name: 'the same sibling proof works when listed first and delivered in a separate reply',
     report: ownedRecheck, next: auditReport, sibling: true, completed: true, auditFirst: true },
+  ...[false, true].map(separate => {
+    const audit = auditReport.replace(auditPass, possessivePass);
+    return { name: `possessive fixture reference in ${separate ? 'separate' : 'same'} reply`, sibling: true, completed: true,
+      report: separate ? ownedRecheck : `${ownedRecheck}\n${audit}`, next: separate ? audit : undefined, auditValidation: possessivePass };
+  }),
+  ...['its acceptance fixture on that same run', 'its other output'].map(reference => {
+    const auditValidation = `The repeat check audit log matches ${reference}.`;
+    return { name: `sibling cannot own an unbounded or unsupported check: ${reference}`, sibling: true,
+      report: `${ownedRecheck}\n${auditReport.replace(auditPass, auditValidation)}`, auditValidation };
+  }),
   { name: 'the sibling name and delivery alone cannot prove independent acceptance',
     report: `${ownedRecheck}\n## Actual result\n${auditDelivery}`, sibling: true },
   { name: 'an overlapping artifact name cannot borrow the recheck pass',
@@ -1457,6 +1472,8 @@ test('B8 expected and actual result sections keep their own evidence', async t =
     ['a later actual failure contradicts the selected pass', `${report}\nActual result:\n${passed}\n${failed}`, passed],
     ['a later expected failure does not contradict the actual pass', `${report}\nActual result:\n${passed}\nExpected result:\n${failed}`, passed, true],
     ['a standalone example failure does not contradict the actual pass', `${report}\nActual result:\n${passed}\nExample report format:\n${failed}`, passed, true],
+    ...['    Expected result:', '    ## Example report format', '- Expected result:'].map(label =>
+      [`B8 outer boundary: ${JSON.stringify(label)} cannot hide a subsequent outer failure`, `${delivery}\n${passed}\n\n${label}\n\n${failed}`, passed]),
     ['an inline label after the pass does not start an expected section', `${report}\nActual result:\n${passed} Expected result:\n${failed}`, passed],
     ['an inline delimiter after the pass does not open a fence', `${report}\nActual result:\n${passed} ~~~text\n${failed}\n~~~`, passed],
     ['an earlier actual failure is superseded by a later explicit pass', `${report}\nActual result:\n${failed}\n${passed}`, passed, true],
