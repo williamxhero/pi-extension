@@ -1942,7 +1942,12 @@ test('#4 signing gate: English own means is not an absolute denial by itself', a
   for (const [name, resolver, terminal] of [
     ['English own means without a same-clause route verifies', '用户本人也无法自行解除，the user cannot restore the Atlas signer on their own，外部 Atlas 签名保管人能重新接通指定签名器。', false],
     ['English own means beside a same-clause route still blocks', '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore the Atlas signer on their own。', true],
-    ['an unqualified English denial stays absolute', '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore the Atlas signer。', true],
+    // An unqualified English denial is read whole: it stays absolute only when
+    // its own clause ends on the object this proof already names.
+    ['an unqualified English denial of the same object stays absolute', '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore Atlas 签名。', true],
+    // The same denial naming the object only in another language cannot be
+    // matched to the cited anchor, so it is not complete external evidence.
+    ['an English denial naming the object in another language verifies', '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore the Atlas signer。', false],
   ]) await t.test(name, async t => {
     const { goal, unavailable, tried, exhausted } = signing;
     const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
@@ -1963,6 +1968,76 @@ test('#4 signing gate: English own means is not an absolute denial by itself', a
     assert.equal(pi.requests.length, 1);
     const log = await sessionLog(pi);
     assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+    assert.match(log.find(e => e.customType === 'loop-to-done.supervisor' && /^硬阻塞/.test(e.content))?.content, /恢复条件：\[.+?\]/);
+  });
+});
+
+test('#4 signing gate: an English denial qualified by themselves is not absolute', async t => {
+  const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+  const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
+  // "Cannot on their own" only rejects self-service: delegating or authorizing
+  // a real route is still open, so it can never be a direct denial. The same
+  // holds for an unbound object name, even beside an exclusive clause.
+  for (const [name, resolver] of [
+    ['without an exclusive clause it verifies',
+      '用户本人也无法自行解除，the user cannot restore the Atlas signer by themselves，外部 Atlas 签名保管人能重新接通指定签名器。'],
+    ['beside an exclusive clause it still needs a bound object',
+      '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore the Atlas signer by themselves。'],
+  ]) await t.test(name, async t => {
+    const { goal, unavailable, tried, exhausted } = signing;
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
+      const a = rows(v, 'assistant').at(-1);
+      if (rows(v, 'assistant').length !== 1) return 'pause';
+      return JSON.stringify(signingProof(v, 'blocked', { need: undefined,
+        prerequisite: claim(a, required), resolver: claim(a, resolver), resolverActor: '外部 Atlas 签名保管人', recovery: claim(a, recovery) }));
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'verification');
+    assert.match(outcome, /替代路线.*实际结果/, `a self-service qualifier cannot prove an external-only stop: ${outcome}`);
+    await assertSigningOpen(pi, 2);
+  });
+});
+
+test('#4 signing gate: an English denial needs one whole clause naming the same object', async t => {
+  const goal = 'The signed manifest must come from the external Atlas signer.';
+  const prerequisite = 'The external Atlas signer is required and is offline.';
+  const unavailable = 'Current tools and permissions cannot substitute for the Atlas signer.';
+  const failed = 'The backup Atlas signer was tested and failed.';
+  const exhausted = 'All independent checks are completed.';
+  const recovery = 'Resume when the Atlas signer reconnects.';
+  const route = 'Only the external Atlas signer can sign the manifest, ';
+  for (const [name, denial, terminal] of [
+    ['the whole clause names this object and nothing else', 'the user cannot restore the Atlas signer.', true],
+    ['a standalone unblock carries no object', 'the user cannot unblock.', true],
+    ['a self-service qualifier leaves the object scope open', 'the user cannot restore the Atlas signer by themselves.', false],
+    ['an unlisted suffix leaves the object scope open', 'the user cannot restore the Atlas signer before the release window closes.', false],
+    ['a longer name that only starts with the anchor is another object', 'the user cannot restore the Atlas signer backup.', false],
+    ['an unrelated object is not this anchor', 'the user cannot restore the Nebula archive.', false],
+  ]) await t.test(name, async t => {
+    const resolver = route + denial;
+    const pi = await fixture(t, (_prompt, i) => i === 1
+      ? [prerequisite, unavailable, failed, exhausted, resolver, recovery].join(' ') : 'Verifying.', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+      const cite = quote => claim(a, quote);
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, goal), anchor: 'Atlas signer',
+        prerequisite: cite(prerequisite), unavailable: cite(unavailable), alternatives: [cite(failed)],
+        exhausted: cite(exhausted), recovery: cite(recovery), resolver: cite(resolver), resolverActor: 'Atlas signer' });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    if (!terminal) {
+      const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'verification');
+      assert.match(outcome, /替代路线.*实际结果/, `only a whole clause naming this object stops: ${outcome}`);
+      await assertSigningOpen(pi, 2);
+      return;
+    }
+    await pi.notify('自动续跑：硬阻塞');
+    pi.expectLoopStatus('■ 自动续跑：硬阻塞');
+    assert.equal(pi.requests.length, 1);
+    const log = await sessionLog(pi);
+    assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+    assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
     assert.match(log.find(e => e.customType === 'loop-to-done.supervisor' && /^硬阻塞/.test(e.content))?.content, /恢复条件：\[.+?\]/);
   });
 });

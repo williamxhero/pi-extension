@@ -1553,8 +1553,25 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const resolverParts = proofSpans(resolverText, true);
     const ownMeans = /用户(?:本人)?(?:也|仍|还)?(?:不能|无法)自行(?:解除|补足|提供|替代|恢复)|\b(?:the\s+)?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore|sign|reconnect)\b[^,;.:]{0,40}?\s+on (?:their|his|her) own\b/i;
     const ownMeansNegated = resolverParts.some(p => ownMeans.test(p.quote));
+    // An English direct denial is absolute only as one whole clause: an explicit
+    // user subject, a negated supported action, and then the same object — this
+    // proof's anchor or the verified recovery actor — ending the clause. Any
+    // other remainder ("by themselves", an unlisted suffix, a longer name, a
+    // different object) leaves the scope unknown, so the clause is not complete
+    // external-only evidence. A standalone "unblock" is the one denial that
+    // names no narrower object, so it needs no tail to match.
+    const anchorKey = typeof anchor === "string" ? decisionObject(anchor) : "";
+    const englishDenial = (part: string) => {
+      if (questioned(part)) return false;
+      const clause = /^(?:the\s+)?user(?:\s+(?:also|still|yet))?\s+(?:cannot|can\s*not|can.t|is\s+unable\s+to|is\s+not\s+able\s+to)\s+(unblock|restore|provide|substitute|sign|reconnect|issue)\b\s*(.*)$/i.exec(withoutSeparator(part).trim());
+      if (!clause) return false;
+      const tail = clause[2].trim();
+      if (!tail) return clause[1].toLowerCase() === "unblock";
+      const object = decisionObject(tail);
+      return object === anchorKey || (typeof actor === "string" && object === decisionObject(actor));
+    };
     const negatedUser = resolverParts.some(p => !ownMeans.test(p.quote)
-      && /用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(p.quote));
+      && (/用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)/.test(p.quote) || englishDenial(p.quote)));
     const eventKey = (s: string) => withoutSeparator(s).trim().toLowerCase().replace(/\s+/g, " ");
     const exampleOnly = /^(?:例如|比如|示例|举例|假如|如果|若|设想|假设)/;
     // Only "只有/仅有 <this actor> can <this recovery event>" in a single clause
