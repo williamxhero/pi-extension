@@ -1870,6 +1870,8 @@ test('#4 signing gate: only user can unblock, ask once even on a blocked verdict
 test('#4 signing gate: an external-only resolver stops, an unknown resolver verifies', async t => {
   for (const [name, resolver, terminal] of [
     ['third party', '只有外部 Atlas 签名保管人能重新接通指定签名器，用户也不能解除。', true],
+    ['third party, explicit own means', '只有外部 Atlas 签名保管人能重新接通指定签名器，用户本人也无法自行解除。', true],
+    ['third party, user can act on their own', '只有外部 Atlas 签名保管人能重新接通指定签名器，用户本人也可以自行解除。', false],
     ['unknown', '尚未核实谁能恢复 Atlas 签名。', false],
   ]) await t.test(name, async t => {
     const { goal, unavailable, tried, exhausted } = signing;

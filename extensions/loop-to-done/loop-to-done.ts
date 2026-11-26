@@ -1532,7 +1532,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       && /^(?:(?:本人)?(?:重新)?(?:接通|启动|恢复|提供|生成|签发|签署|交付|送达)|\s+(?:reconnects?|restores?|provides?|signs?|delivers?|issues?)\b)/i.test(s.slice(actor.length));
     const externalOnly = !!resolver && !!recoverySubject && actorActs(recoverySubject)
       && related(anchor, resolver.quote, recovery.quote) && external.test(resolver.quote)
-      && /用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(resolver.quote);
+      && /用户(?:本人)?(?:也)?(?:不能|无法)(?:自行)?(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(resolver.quote);
     if ((v.resolver !== undefined && !externalOnly) || (userPrerequisite && externalOnly)
       || !(userPrerequisite || (externalFact(prerequisite.quote) && externalOnly)) || !(explicitUnavailable || implicitPair)) return verifyBlock();
     const routeResults = alternatives.flatMap(c => {
