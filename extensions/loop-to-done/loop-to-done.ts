@@ -1551,27 +1551,12 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       ? recoverySubject.slice(actor.length) : "";
     const resolverText = resolver?.quote ?? "";
     const resolverParts = proofSpans(resolverText, true);
+    // The same clauses carrying their real offsets in the cited assistant row,
+    // so a claim can be read from the sentence it belongs to instead of from the
+    // fragment the model happened to quote.
+    const resolverClauses = resolver ? subCitations(resolver, true) : [];
     const ownMeans = /用户(?:本人)?(?:也|仍|还)?(?:不能|无法)自行(?:解除|补足|提供|替代|恢复)|\b(?:the\s+)?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore|sign|reconnect)\b[^,;.:]{0,40}?\s+on (?:their|his|her) own\b/i;
     const ownMeansNegated = resolverParts.some(p => ownMeans.test(p.quote));
-    // An English direct denial is absolute only as one whole clause: an explicit
-    // user subject, a negated supported action, and then the same object — this
-    // proof's anchor or the verified recovery actor — ending the clause. Any
-    // other remainder ("by themselves", an unlisted suffix, a longer name, a
-    // different object) leaves the scope unknown, so the clause is not complete
-    // external-only evidence. A standalone "unblock" is the one denial that
-    // names no narrower object, so it needs no tail to match.
-    const anchorKey = typeof anchor === "string" ? decisionObject(anchor) : "";
-    const englishDenial = (part: string) => {
-      if (questioned(part)) return false;
-      const clause = /^(?:the\s+)?user(?:\s+(?:also|still|yet))?\s+(?:cannot|can\s*not|can.t|is\s+unable\s+to|is\s+not\s+able\s+to)\s+(unblock|restore|provide|substitute|sign|reconnect|issue)\b\s*(.*)$/i.exec(withoutSeparator(part).trim());
-      if (!clause) return false;
-      const tail = clause[2].trim();
-      if (!tail) return clause[1].toLowerCase() === "unblock";
-      const object = decisionObject(tail);
-      return object === anchorKey || (typeof actor === "string" && object === decisionObject(actor));
-    };
-    const negatedUser = resolverParts.some(p => !ownMeans.test(p.quote)
-      && (/用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)/.test(p.quote) || englishDenial(p.quote)));
     const eventKey = (s: string) => withoutSeparator(s).trim().toLowerCase().replace(/\s+/g, " ");
     const exampleOnly = /^(?:例如|比如|示例|举例|假如|如果|若|设想|假设)/;
     // Only "只有/仅有 <this actor> can <this recovery event>" in a single clause
@@ -1586,6 +1571,56 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return !!clause && decisionObject(clause[1]) === decisionObject(actor)
         && eventKey(clause[2]) === eventKey(recoveryEvent);
     };
+    // An English direct denial is absolute only as one whole claim: an explicit
+    // user subject, a negated supported action, and then the same object — this
+    // proof's anchor or the verified recovery actor — ending the claim. Any
+    // other remainder ("by themselves", an unlisted suffix, a longer name, a
+    // different object) leaves the scope unknown, so the clause is not complete
+    // external-only evidence. A standalone "unblock" is the one denial that
+    // names no narrower object, so it needs no tail to match.
+    const anchorKey = typeof anchor === "string" ? decisionObject(anchor) : "";
+    // A comma is not the end of a claim: "… the user cannot restore the Atlas
+    // signer, at least not on their own." only denies self-service, so reading
+    // the comma-delimited prefix as a direct denial is wrong. Take the real
+    // sentence around the cited offsets in the cited assistant row, keeping a
+    // semicolon inside it because it can sever exactly such a qualifier;
+    // substituting the separator keeps every offset unchanged.
+    const claimAround = (c: ProofCitation) => {
+      const text = row(c.id, "assistant")?.text;
+      if (!text || text.slice(c.start, c.end) !== c.quote) return;
+      return proofSpans(text.replace(/[；;]/g, "，")).find(p => p.start <= c.start && p.end >= c.end);
+    };
+    // The only clause allowed before a denial is an independent declaration
+    // about the same bound external actor: the exclusive recovery clause above,
+    // or "Only <that actor> can <action>". A lead-in that asserts no route
+    // ("Without help,") declares nothing, so the claim stays unknown instead of
+    // exclusive.
+    const actorDeclaration = (part: string) => {
+      if (exclusiveRecovery(part)) return true;
+      const clause = /^(?:only|just)\s+(.+?)\s+(?:can|could|may|is able to)\s+(.+)$/i.exec(withoutSeparator(part).trim());
+      return !!clause && related(actor, clause[1]) && !/\b(?:not|never|cannot)\b/i.test(clause[2]);
+    };
+    const englishDenial = (c: ProofCitation) => {
+      if (questioned(c.quote)) return false;
+      const clause = /^(?:the\s+)?user(?:\s+(?:also|still|yet))?\s+(?:cannot|can\s*not|can.t|is\s+unable\s+to|is\s+not\s+able\s+to)\s+(unblock|restore|provide|substitute|sign|reconnect|issue)\b\s*(.*)$/i.exec(withoutSeparator(c.quote).trim());
+      if (!clause) return false;
+      const tail = clause[2].trim();
+      if (tail) {
+        const object = decisionObject(tail);
+        if (object !== anchorKey && !(typeof actor === "string" && object === decisionObject(actor))) return false;
+      } else if (clause[1].toLowerCase() !== "unblock") return false;
+      // Now the claim itself: the model must have cited it whole — a quote that
+      // stops at a comma leaves the rest of that same sentence unread — and the
+      // denial must end it, after nothing but the actor's own declaration.
+      const claim = claimAround(c);
+      if (!claim || !resolver || resolver.start > claim.start || resolver.end < claim.end) return false;
+      const claimClauses = proofSpans(resolver.quote.slice(claim.start - resolver.start, claim.end - resolver.start), true, claim.start);
+      const index = claimClauses.findIndex(p => p.start <= c.start && p.end >= c.end);
+      return index >= 0 && index === claimClauses.length - 1
+        && claimClauses.slice(0, index).every(p => actorDeclaration(p.quote));
+    };
+    const negatedUser = resolverClauses.some(p => !ownMeans.test(p.quote)
+      && (/用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)/.test(p.quote) || englishDenial(p)));
     const externalOnly = !!resolver && !!recoverySubject && actorActs(recoverySubject)
       && related(anchor, resolver.quote, recovery.quote) && external.test(resolver.quote)
       && (negatedUser || (ownMeansNegated && resolverParts.some(p => exclusiveRecovery(p.quote))));

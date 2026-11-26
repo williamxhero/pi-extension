@@ -2042,6 +2042,59 @@ test('#4 signing gate: an English denial needs one whole clause naming the same 
   });
 });
 
+test('#4 signing gate: a comma is not the end of the cited claim', async t => {
+  const goal = 'The signed manifest must come from the external Atlas signer.';
+  const prerequisite = 'The external Atlas signer is required and is offline.';
+  const unavailable = 'Current tools and permissions cannot substitute for the Atlas signer.';
+  const failed = 'The backup Atlas signer was tested and failed.';
+  const exhausted = 'All independent checks are completed.';
+  const recovery = 'Resume when the Atlas signer reconnects.';
+  const route = 'Only the external Atlas signer can sign the manifest, ';
+  const absolute = `${route}the user cannot restore the Atlas signer.`;
+  // A comma does not end the claim. "At least not on their own" qualifies the
+  // denial in its own sentence, so it forbids only self-service and leaves
+  // starting or delegating that recovery open; a quote that stops at the comma
+  // hides exactly that qualifier. A lead-in that asserts no route ("without
+  // help") is not the independent exclusive clause before a denial either.
+  // Only the whole unqualified denial stops, even when an unrelated sentence
+  // follows it in the same report.
+  for (const [name, resolver, cited, following, terminal] of [
+    ['the same sentence qualifies the denial after the comma',
+      `${route}the user cannot restore the Atlas signer, at least not on their own.`, undefined, undefined, false],
+    ['a quote that stops at the comma cannot prove the denial',
+      `${route}the user cannot restore the Atlas signer, at least not on their own.`,
+      `${route}the user cannot restore the Atlas signer`, undefined, false],
+    ['a lead-in that asserts nothing is not an exclusive clause',
+      `${route}without help, the user cannot restore the Atlas signer.`, undefined, undefined, false],
+    ['an absolute denial stays whole beside a later unrelated sentence',
+      absolute, undefined, 'The registry entry is unchanged.', true],
+  ]) await t.test(name, async t => {
+    const report = [prerequisite, unavailable, failed, exhausted, resolver, following, recovery].filter(Boolean).join(' ');
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? report : 'Verifying.', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+      const cite = quote => claim(a, quote);
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, goal), anchor: 'Atlas signer',
+        prerequisite: cite(prerequisite), unavailable: cite(unavailable), alternatives: [cite(failed)],
+        exhausted: cite(exhausted), recovery: cite(recovery), resolver: cite(cited ?? resolver), resolverActor: 'Atlas signer' });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    if (!terminal) {
+      const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'verification');
+      assert.match(outcome, /替代路线.*实际结果/, `a qualifier outside the cited claim cannot prove external-only: ${outcome}`);
+      await assertSigningOpen(pi, 2);
+      return;
+    }
+    await pi.notify('自动续跑：硬阻塞');
+    pi.expectLoopStatus('■ 自动续跑：硬阻塞');
+    assert.equal(pi.requests.length, 1);
+    const log = await sessionLog(pi);
+    assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+    assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+    assert.match(log.find(e => e.customType === 'loop-to-done.supervisor' && /^硬阻塞/.test(e.content))?.content, /恢复条件：\[.+?\]/);
+  });
+});
+
 test('#4 signing gate: an omitted actual competing resolver prevents asking or stopping', async t => {
   for (const [kind, competing, shouldAsk = false] of [
     ['user-only candidate', '外部保管人也能提供 Atlas 签名。'],
