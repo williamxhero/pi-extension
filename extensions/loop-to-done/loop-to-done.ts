@@ -1542,15 +1542,36 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       && /^(?:(?:本人)?(?:重新)?(?:接通|启动|恢复|提供|生成|签发|签署|交付|送达)|\s+(?:reconnects?|restores?|provides?|signs?|delivers?|issues?)\b)/i.test(s.slice(actor.length));
     // A direct denial is that the user cannot unblock at all. "Cannot on their
     // own" only denies self-service: it says nothing about starting or
-    // delegating a recovery, so it stands only when the same sentence names the
-    // unique external route the recovery actor performs.
+    // delegating a recovery, so it is never a direct denial, and it stands only
+    // when one clause of the same cited resolver sentence itself says this
+    // recovery actor alone performs this recovery. Uniqueness said anywhere
+    // else — a copy being available, a time window, verification for another
+    // object, another action — is not evidence about who else can restore.
+    const recoveryEvent = typeof actor === "string" && recoverySubject && actorActs(recoverySubject)
+      ? recoverySubject.slice(actor.length) : "";
     const resolverText = resolver?.quote ?? "";
-    const negatedUser = /用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(resolverText);
-    const ownMeansNegated = /用户(?:本人)?(?:也|仍|还)?(?:不能|无法)自行(?:解除|补足|提供|替代|恢复)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore) on (?:their|his|her) own\b/i.test(resolverText)
-      && /(?:只有|仅(?:能|由|有)|唯一)|\b(?:only|sole|unique)\b/i.test(resolverText);
+    const resolverParts = proofSpans(resolverText, true);
+    const ownMeans = /用户(?:本人)?(?:也|仍|还)?(?:不能|无法)自行(?:解除|补足|提供|替代|恢复)|\b(?:the\s+)?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore|sign|reconnect)\b[^,;.:]{0,40}?\s+on (?:their|his|her) own\b/i;
+    const ownMeansNegated = resolverParts.some(p => ownMeans.test(p.quote));
+    const negatedUser = resolverParts.some(p => !ownMeans.test(p.quote)
+      && /用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(p.quote));
+    const eventKey = (s: string) => withoutSeparator(s).trim().toLowerCase().replace(/\s+/g, " ");
+    const exampleOnly = /^(?:例如|比如|示例|举例|假如|如果|若|设想|假设)/;
+    // Only "只有/仅有 <this actor> can <this recovery event>" in a single clause
+    // proves exclusivity. Split at the marker, parse the subject it governs,
+    // then require the same actor plus the same action on the same object. No
+    // clause is stitched onto another, and no negation names an actor it never
+    // gave.
+    const exclusiveRecovery = (part: string) => {
+      if (typeof actor !== "string" || !recoveryEvent || questioned(part) || exampleOnly.test(part)
+        || prospective.test(part)) return false;
+      const clause = /^(?:只有|仅有)\s*(.+)\s*(?:才)?(?:能够|能|可以)\s*(.+)$/.exec(part);
+      return !!clause && decisionObject(clause[1]) === decisionObject(actor)
+        && eventKey(clause[2]) === eventKey(recoveryEvent);
+    };
     const externalOnly = !!resolver && !!recoverySubject && actorActs(recoverySubject)
       && related(anchor, resolver.quote, recovery.quote) && external.test(resolver.quote)
-      && (negatedUser || ownMeansNegated);
+      && (negatedUser || (ownMeansNegated && resolverParts.some(p => exclusiveRecovery(p.quote))));
     if ((v.resolver !== undefined && !externalOnly) || (userPrerequisite && externalOnly)
       || !(userPrerequisite || (externalFact(prerequisite.quote) && externalOnly)) || !(explicitUnavailable || implicitPair)) return verifyBlock();
     const routeResults = alternatives.flatMap(c => {
