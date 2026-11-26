@@ -463,7 +463,6 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
   let paragraph = false;
   let ambiguousContinuation = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
-    // Strip the line ending, not whitespace on the delimiter itself.
     const line = raw.replace(/\r?\n$/, "");
     const quoteLine = /^ {0,3}> ?(.*)$/s.exec(line)?.[1];
     if (fence) {
@@ -814,6 +813,8 @@ function samplingResult(span: ProofSpan, artifact: string, contextual: boolean) 
 
 const nonrepresentative = /(?:不具(?:有|备)?|没有|无|缺乏)代表性|\b(?:unrepresentative|non[- ]?representative|(?:not|never)\s+(?:(?:actually|fully|sufficiently|adequately|truly|all)\s+)*representative|no representative samples?|lack(?:ed|s)?\s+representativeness)\b/i;
 const completionRegression = /未完成|未实现|回归|regression/i;
+const contraryToCompletion = (representative: boolean) => (s: string) => acceptanceFailure.test(s)
+  || completionRegression.test(s) || (representative && nonrepresentative.test(s));
 
 const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
 const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not representative|${sampleQuality})`;
@@ -1209,11 +1210,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const focus = source && !source.partial && typeof v.focus === "string" && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(v.focus)
       && source.text.split(/[^A-Za-z0-9_.@/\\-]+/).includes(v.focus) ? v.focus : undefined;
     // Restate only a complete, explicit user clause; ambiguous wording falls back to verification.
-    const clauses = !view.partialGoals && goal && boundary && before(boundary.id, source?.id ?? boundary.id)
+    const boundaryClauses = !view.partialGoals && goal && boundary && before(boundary.id, source?.id ?? boundary.id)
       ? boundary.text.split(/[。！？；\n]/).map(s => s.trim()) : [];
-    const projectOnly = v.limit === "project-only" && clauses.some(s => /^(?:(?:这次|本次)\s*)?(?:(?:请|必须)\s*)?(?:只|仅)(?:能|允许)?在(?:当前|本)项目(?:内|中)(?:完成|解决|修改|改动)(?:这项任务|这个问题)?$/.test(s)
+    const projectOnly = v.limit === "project-only" && boundaryClauses.some(s => /^(?:(?:这次|本次)\s*)?(?:(?:请|必须)\s*)?(?:只|仅)(?:能|允许)?在(?:当前|本)项目(?:内|中)(?:完成|解决|修改|改动)(?:这项任务|这个问题)?$/.test(s)
       || /^(?:keep (?:this task|all changes) (?:inside|within) (?:this|the current) project|(?:only|exclusively) work (?:inside|within) (?:this|the current) project)\.?$/i.test(s));
-    const excluded = v.limit === "excluded-object" && goal && boundary && !before(boundary.id, goal.id) && focus && clauses.some(s => {
+    const excluded = v.limit === "excluded-object" && goal && boundary && !before(boundary.id, goal.id) && focus && boundaryClauses.some(s => {
       const matches = s.match(/^(?:请)?(?:不要|别|不得)(?:动|修改|改动)\s*([A-Za-z][A-Za-z0-9]{0,23})$|^([A-Za-z][A-Za-z0-9]{0,23})\s*(?:与(?:本次|此次)(?:任务|需求|问题)无关|不属于(?:本次|此次)(?:任务|需求|问题))$/);
       return matches && (matches[1] ?? matches[2]) === focus;
     });
@@ -1295,8 +1296,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         || !/通过|一致|符合|匹配|返回|确认|\d+\s*\/\s*\d+|\b(?:passed|passes|matched|matches|verified|confirmed|(?:checks?|tests?|assertions?) pass|(?:outputs?|results?) match)\b/i.test(validation.quote)
         || acceptanceFailure.test(delivery.quote + " " + validation.quote)) return verify;
       const representative = requested.some(req => req.representative);
-      const contrary = (s: string) => acceptanceFailure.test(s) || completionRegression.test(s)
-        || (representative && nonrepresentative.test(s));
+      const contrary = contraryToCompletion(representative);
       const observedProof = (ref: ProofCitation) => observedSpans(row(ref.id, "assistant")!.text)
         .find(p => p.start <= ref.start && p.end >= ref.end && !contrary(p.quote));
       const assertion = observedProof(validation);
@@ -1337,8 +1337,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // judge's check order. Each pair still has to survive its own conflicts.
     const claims = proofs.flatMap(p => p.owned);
     for (const { validation, anchor, object, artifact, contextual, counted, representative, freshRun } of proofs) {
-      const contrary = (s: string) => acceptanceFailure.test(s) || completionRegression.test(s)
-        || (representative && nonrepresentative.test(s));
+      const contrary = contraryToCompletion(representative);
       for (const r of branchRows.slice(branchIndex.get(validation.id)!)) {
         if (r.role !== "assistant") continue;
         if (r.partial) return verify;
@@ -1465,8 +1464,9 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         for (let i = start; i < branchRows.length; i++) {
           const r = branchRows[i];
           if (r.role !== "assistant" || r.partial) continue;
-          const outcomes = observedSpans(r.text);
-          for (const p of actualSpans(r.text)) {
+          const spans = actualSpans(r.text);
+          const outcomes = spans.filter(p => observed(p.quote));
+          for (const p of spans) {
             const failed = failedAlternative({ ...p, id: r.id }, r, outcomes);
             const open = untestedAlternative(p.quote) && openRoute(p.quote);
             const facts = failed ? [`failed:${failed.route}`] : open && related(anchor, open) ? [`open:${open}`] : [];
