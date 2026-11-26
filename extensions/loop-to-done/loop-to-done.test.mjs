@@ -1936,6 +1936,54 @@ test('#4 signing gate: an omitted actual competing resolver prevents asking or s
   });
 });
 
+test('#4 signing gate: a real user route in the stop report prevents the block', async t => {
+  // The four stop facts and a resolver that denies self-service can share one
+  // report with a real route the user still has. A route stated in the same
+  // report preempts the block even when the verdict omits it.
+  const { goal, unavailable, tried, exhausted } = signing;
+  const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+  const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
+  const only = '只有外部 Atlas 签名保管人能重新接通指定签名器，用户本人也无法自行解除。';
+  const noUnique = '外部 Atlas 签名保管人能重新接通指定签名器，用户本人也无法自行解除。';
+  const direct = '只有外部 Atlas 签名保管人能重新接通指定签名器，用户也不能解除。';
+  for (const [kind, resolver, extra, order, terminal] of [
+    ['a self-service route prevents the block', only, '用户可以自行恢复 Atlas 签名。', 'after', false],
+    ['a concrete authorized recovery actor prevents the block', only, '用户可以授权 Atlas 管理员恢复 Atlas 签名。', 'after', false],
+    ['a self-service route stated before the negation still prevents it', only, '用户可以自行恢复 Atlas 签名。', 'before', false],
+    ['a direct denial also yields to an authorized recovery actor', direct, '用户可以授权 Atlas 管理员恢复 Atlas 签名。', 'after', false],
+    ['own-means negation without a unique external route verifies', noUnique, '', 'after', false],
+    ['a neutral acknowledgement leaves the block standing', only, '用户已知悉该签名限制。', 'after', true],
+    ['an example is not a self-service route', only, '例如，用户可以自行恢复 Atlas 签名。', 'after', true],
+    ['an unrelated object is not a self-service route', only, '用户可以自行恢复 Nebula 归档。', 'after', true],
+  ]) await t.test(kind, async t => {
+    const report = required + unavailable + tried + exhausted
+      + (order === 'before' ? extra : '') + resolver + (order === 'after' ? extra : '') + recovery;
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '正在核实。', v => {
+      const a = rows(v, 'assistant').at(-1);
+      if (rows(v, 'assistant').length !== 1) return 'pause';
+      return JSON.stringify(signingProof(v, 'wait-human', { need: undefined,
+        prerequisite: claim(a, required), resolver: claim(a, resolver),
+        resolverActor: '外部 Atlas 签名保管人', recovery: claim(a, recovery) }));
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    if (terminal) {
+      await pi.notify('自动续跑：硬阻塞');
+      pi.expectLoopStatus('■ 自动续跑：硬阻塞');
+      assert.equal(pi.requests.length, 1);
+      const log = await sessionLog(pi);
+      assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+      assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+      return;
+    }
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'verification');
+    assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked'),
+      'a report that states a real user route must not be recorded as a hard block');
+    assert.match(outcome, /替代路线.*实际结果/);
+    await assertSigningOpen(pi, 2);
+  });
+});
+
 test('#4 signing gate: recovery state does not prove who restores it', async t => {
   const { goal, unavailable, tried, exhausted } = signing;
   const actor = '外部 Atlas 签名保管人';

@@ -1444,10 +1444,20 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       && !/假设|如果|可能|例如|\b(?:if|possibly|perhaps|hypothetically|for example)\b/i.test(quote);
     const capability = (quote: string) => {
       if (!actualFact(quote)) return;
-      const match = withoutSeparator(quote).match(/^(用户(?:本人)?|外部[^，。]{0,40}?|[^，。]{1,32}持有人)(?:本人)?(?:也|仍|还)?(?:可以|能够|能)(?:解除|补足|提供|生成|恢复|签发|签署|重新接通)\s*(.+)$/)
-        ?? withoutSeparator(quote).match(/^(?:the\s+)?(user|(?:external\s+)[^,;]{1,48}?|[^,;]{1,40}?holder)\s+(?:(?:also|still)\s+)?can\s+(?:unblock|provide|restore|sign|reconnect|issue)\s+(?:the\s+)?(.+)$/i);
-      if (match && related(anchor, match[2]) && match[2].toLowerCase().startsWith(anchor.toLowerCase())) {
-        return { actor: decisionObject(match[1]), object: decisionObject(match[2]), user: /^(?:用户|user$)/i.test(match[1]) };
+      const text = withoutSeparator(quote);
+      // A real route to this artifact is evidence against "only an outside party
+      // can unblock" whether the user acts themselves or authorizes a concrete
+      // actor. Only an observed affirmative capability counts: hypothetical,
+      // quoted, example, unrelated or acknowledgement-only prose never competes,
+      // and this is evidence, never an authority the user grants the system.
+      const route = text.match(/^(用户(?:本人)?|外部[^，。]{0,40}?|[^，。]{1,32}持有人)(?:本人)?(?:也|仍|还)?(?:可以|能够|能)(?:自行|自己|亲自|独立)?(?:解除|补足|提供|生成|恢复|签发|签署|重新接通)\s*(.+)$/)
+        ?? text.match(/^(用户(?:本人)?)(?:也|仍|还)?(?:可以|能够|能|有权)(?:直接)?(?:授权|委托|指派|要求|请|安排)([^，。]{1,40}?)(?:立即|马上|直接)?(?:解除|补足|提供|生成|恢复|签发|签署|重新接通)\s*(.+)$/)
+        ?? text.match(/^(?:the\s+)?(user|(?:external\s+)[^,;]{1,48}?|[^,;]{1,40}?holder)\s+(?:(?:also|still)\s+)?can\s+(?:unblock|provide|restore|sign|reconnect|issue)\s+(?:the\s+)?(.+)$/i);
+      // Both shapes end with the object the action produces; the subject is who
+      // holds the route, so a delegated actor never becomes the object.
+      const object = route ? route[route.length - 1] : undefined;
+      if (route && object && related(anchor, object) && object.toLowerCase().startsWith(anchor.toLowerCase())) {
+        return { actor: decisionObject(route[1]), object: decisionObject(object), user: /^(?:用户|user$)/i.test(route[1]) };
       }
     };
     // Dedup delivered guidance by facts, not row IDs. A complete stop or
@@ -1530,9 +1540,17 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const actorActs = (s: string) => typeof actor === "string" && related(actor, s)
       && s.toLowerCase().startsWith(actor.toLowerCase())
       && /^(?:(?:本人)?(?:重新)?(?:接通|启动|恢复|提供|生成|签发|签署|交付|送达)|\s+(?:reconnects?|restores?|provides?|signs?|delivers?|issues?)\b)/i.test(s.slice(actor.length));
+    // A direct denial is that the user cannot unblock at all. "Cannot on their
+    // own" only denies self-service: it says nothing about starting or
+    // delegating a recovery, so it stands only when the same sentence names the
+    // unique external route the recovery actor performs.
+    const resolverText = resolver?.quote ?? "";
+    const negatedUser = /用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(resolverText);
+    const ownMeansNegated = /用户(?:本人)?(?:也|仍|还)?(?:不能|无法)自行(?:解除|补足|提供|替代|恢复)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore) on (?:their|his|her) own\b/i.test(resolverText)
+      && /(?:只有|仅(?:能|由|有)|唯一)|\b(?:only|sole|unique)\b/i.test(resolverText);
     const externalOnly = !!resolver && !!recoverySubject && actorActs(recoverySubject)
       && related(anchor, resolver.quote, recovery.quote) && external.test(resolver.quote)
-      && /用户(?:本人)?(?:也)?(?:不能|无法)(?:自行)?(?:解除|补足|提供|替代)|\b(?:the )?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore)\b/i.test(resolver.quote);
+      && (negatedUser || ownMeansNegated);
     if ((v.resolver !== undefined && !externalOnly) || (userPrerequisite && externalOnly)
       || !(userPrerequisite || (externalFact(prerequisite.quote) && externalOnly)) || !(explicitUnavailable || implicitPair)) return verifyBlock();
     const routeResults = alternatives.flatMap(c => {
