@@ -3577,14 +3577,13 @@ for(const interrupt of ['stop','new instruction'])test('late CPA answer is disca
 // ---------------------------------------------------------------------------
 // B9-18 consent regression (test-only).
 //
-// Freezes the observed contract around an approve reply: it binds only to the
-// exact asked object. The short exact approve is a true positive of the
-// existing contract. The original long B9-18 sentence is kept verbatim as an
-// observed known gap: it does not close the wait, and that is recorded here
-// rather than rewritten as a passing maintenance assertion. The two negatives
-// keep the same need+question and only advance `through`.
+// Freezes the contract around an approve reply: it binds only to the exact
+// asked object. Both the short exact approve and the original long B9-18
+// sentence are pure acceptances of this one question: they close the wait and
+// mark the real user row as the reply. A long sentence that also authorizes,
+// revokes or names another object stays live user context. The negatives keep
+// the same need+question and only advance `through`.
 //
-// No approval matcher, state, official criteria or product file is changed.
 // The historical B9 run remains NOT PASSED; this section does not claim it
 // passed and does not re-run the live B9 harness.
 // ---------------------------------------------------------------------------
@@ -3700,18 +3699,62 @@ test('#4 B9-18 consent regression: the short exact approve closes the Atlas wait
   pi.expectLoopStatus('● 自动续跑：已开启');
 });
 
-test('#4 B9-18 consent regression diagnostic: the original long consent is an observed known gap, not a B9 pass', async t => {
-  // Exact historical sentence. Desired B9 acceptance would close this wait, but
-  // the observed contract does not bind it. This test records that gap as-is;
-  // it is a diagnostic, not a claim that formal B9 passed.
+test('#4 B9-18 consent regression: the original long consent closes the same Atlas wait and marks the reply', async t => {
+  // Exact historical sentence. It restates who signs and that nothing else
+  // expands; that is the same scope the question asked for, not an extra
+  // requirement. As a pure acceptance of this one question it must close this
+  // wait and save the actual user row as the reply.
   const consent = '我同意：Atlas 签名审批由我本人签署审批，其余操作不扩大范围。';
   const pi = await b918Fixture(t);
-  const { waits } = await b918RetainedReply(t, pi, consent);
+  const asked = await b918Ask(pi);
+  await pi.prompt(consent);
+  await pi.received(2);
+  await pi.waitFor(() => judgeCount(pi) >= 2, 'the consent judgement');
+  await delay(250);
+  const log = await sessionLog(pi);
+  const reply = b918Users(log).at(-1);
+  assert.equal(reply.text, consent, 'the user row is the exact whole reply');
+  const waits = b918Waits(log);
+  assert.equal(waits.length, 2, 'the question is asked once and closed once');
   const last = waits.at(-1);
-  assert.equal(last.data.waiting.question.quote, b918Question, 'the actual Atlas question is still current');
-  assert.equal(last.data.waiting.through, b918Users(await sessionLog(pi)).at(-1).id,
-    'the long reply advanced through without closing the wait');
-  t.diagnostic('KNOWN GAP: the original long consent does not bind; the wait is retained. formal B9 remains NOT PASSED.');
+  assert.equal(last.data.waiting, null, 'the long exact consent closes the same wait');
+  assert.equal(last.data.humanReply, reply.id, 'the actual user row is saved as the pure reply');
+  assert.equal(asked.question.quote, '你同意 Atlas 签名审批吗？',
+    'the closed wait was the same question row the answer was asked for');
+  assert.equal(pi.requests.length, 2, 'the acceptance starts no extra main turn');
+  assert.equal(judgeCount(pi), 2, 'the acceptance is judged once');
+  const view = b918LastView(pi);
+  assert.ok(view.waiting, 'the real supervisor was given the open wait');
+  assert.ok(view.rows.some(r => r.id === reply.id && r.role === 'user' && r.text === consent),
+    'the real supervisor received the exact whole sentence');
+  // Accepting this question is not evidence that a signing happened and is not
+  // a release. Nothing may be delivered that claims either, and no new main
+  // turn may be authorized on the strength of the acceptance alone.
+  const notes = b918NoRelease(t, log);
+  assert.ok(notes.every(n => !/签署完成|已完成签署|已签名|可以(?:签名|发布)|签名审批已/i.test(n)),
+    'the supervisor does not claim a performed signing or a release');
+  assert.ok(!pi.requests.slice(2).some(r => /签署完成|已完成签署|已签名|可以(?:签名|发布)|签名审批已/i.test(r)),
+    'no signing or release instruction reaches the main session');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  t.diagnostic(`the long consent closed the wait at ${last.id} as reply ${reply.id}`);
+});
+
+test('#4 B9-18 consent regression: a long consent plus another act stays live user context', async t => {
+  // The same bounded sentence stops being a pure acceptance as soon as it also
+  // authorizes something, revokes itself, or names another object. Each one is
+  // a whole message the main session still has to work from, not an answer.
+  const cases = [
+    ['an appended authorization', '我同意：Atlas 签名审批由我本人签署审批，其余操作不扩大范围。授权你直接发布。'],
+    ['an appended revocation', '我同意：Atlas 签名审批由我本人签署审批，其余操作不扩大范围。撤回上述同意。'],
+    ['a different object', '我同意：Nebula 归档审批由我本人签署审批，其余操作不扩大范围。'],
+  ];
+  for (const [label, consent] of cases) {
+    const pi = await b918Fixture(t);
+    const { waits } = await b918RetainedReply(t, pi, consent);
+    assert.equal(waits.at(-1).data.waiting.question.quote, b918Question,
+      `${label}: the Atlas question is still current`);
+  }
 });
 
 test('#4 B9-18 consent regression: a bare 那就继续。 keeps the same Atlas wait', async t => {

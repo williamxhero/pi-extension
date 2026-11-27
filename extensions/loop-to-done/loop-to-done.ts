@@ -707,6 +707,17 @@ function questionObject(need: string, question: string) {
     ?? /^((?:monday |tuesday |wednesday |thursday |friday |saturday |sunday )?(maintenance window))$/.exec(asked);
   if (window && (needed === window[1] || needed === window[2])) return { object: window[1], asked };
 }
+// The user may accept one question in a full sentence that restates who signs
+// in person and that nothing else expands. That restatement is the same scope
+// the question asked for, not an extra requirement, so the sentence is still a
+// pure acceptance of this one wait. Only this exact bounded shape with the
+// asked object qualifies: an extra clause, another object, a delegation or a
+// widening of scope keeps the whole message as live user context.
+const selfScopedConsent = /^我?同意[：:]\s*([^，,：:。]{1,80}?)\s*由(?:我本人|本人|用户本人)(?:自行)?(?:签署|签字)(?:审批)?[，,]\s*其余(?:操作|事项|工作|内容)(?:均|都|一律)?(?:不|不会)(?:扩大|改变|变更|超出)(?:原有|现有|当前)?(?:范围|授权范围|审批范围)[。.]?$/;
+const pureSelfScopedConsent = (answer: string, object: string) => {
+  const form = selfScopedConsent.exec(answer.trim());
+  return !!form && decisionObject(form[1]) === object;
+};
 const sampleCheck = /^(?:用[^，,。]{1,32}条样例核验输出|(?:using |with )[^,.]{1,32} samples? to (?:verify|check) the output)$/i;
 const additive = /^(?:plus\b|as well as\b|along with\b|in addition(?: to)?\b|and\b|另外|另加|外加|以及|连同|并(?:且)?)/i;
 const acceptanceVerb = /^(?:验证|核验|验收)|^(?:verify|validate|test)\b/i;
@@ -1100,13 +1111,16 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     }
     // One answer, not an answer plus further instructions the main session must
     // still obey. Any extra clause or requirement keeps the whole reply live.
+    // A whole-sentence acceptance that only restates the signing owner and the
+    // existing scope is still this question's answer; it adds no requirement.
+    const scoped = pureSelfScopedConsent(answer, bound.object);
     const onlyAnswer = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer);
     const explicit = /^(?:(?:我)?(?:不同意|不批准|不授权|同意|批准|授权|选择)\s*|(?:(?:yes|no),\s*)?(?:i )?(?:agree to|approve|authorize|choose|decline|reject)\s+)(.+)$/i.exec(withoutSeparator(answer));
     const replied = explicit && decisionObject(explicit[1]);
     // Only the exact asked form and its bound object can settle this question.
-    if (!direct && replied !== bound.asked && replied !== bound.object) return settled;
+    if (!scoped && !direct && replied !== bound.asked && replied !== bound.object) return settled;
     const refuses = /不同意|不可以|不批准|不授权|不要|拒绝|暂不|^(?:不|否)[。.!！\s]*$|\b(?:no|disagree|decline|reject|don.t|do not|not approved)\b/i.test(answer);
-    const replyOnly = onlyAnswer ? lastUser.id : undefined;
+    const replyOnly = onlyAnswer || scoped ? lastUser.id : undefined;
     if (refuses) return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
       : { status: "on", waiting: null, humanReply: replyOnly };
     const agreed = /^(?:(?:我)?(?:同意|批准|授权|可以|选择)|(?:是|好)[。.!！\s]*$|yes\b|i (?:agree|approve|authorize|choose)\b|choose\b|use\b)/i.test(response.quote);
