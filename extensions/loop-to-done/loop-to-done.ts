@@ -317,6 +317,20 @@ function independentWork(text: string): boolean {
   return clauses(text).some(s => /仍可独立|可以独立|可先完成|can still (?:independently|verify|complete)|independent .* remains/i.test(s));
 }
 
+// A cited clause can refuse the question the wait is about while the same
+// message gives other instructions. Only an explicit negation whose own
+// action this question's object names can close that one wait: a bare
+// "不<action>" is read against the bound object, so a refusal about another
+// object stays waiting instead of borrowing this question's authority.
+function refusalAction(quote: string, object: string): string | undefined {
+  const bound = decisionObject(object);
+  for (const part of quote.split(/[，,、]/)) {
+    const negated = /^(?:我)?(?:先|暂时|还是|也|都|并)?(?:不|拒绝|不会|不想)\s*([\u3400-\u9fff]{1,4})$/u.exec(withoutSeparator(part).trim());
+    const action = negated?.[1]?.trim();
+    if (action && bound.includes(action)) return action;
+  }
+}
+
 function clauses(text: string): string[] {
   return text.match(/[^。！？；;!?\n]+(?:[。！？；;!?]|$)/g)?.flatMap(part => part.trim().split(/(?<=\.)\s+/)).map(part => part.trim()).filter(Boolean) ?? [];
 }
@@ -1021,13 +1035,18 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser.id } };
     if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || view.partialGoals) return settled;
     const answer = lastUser.text.trim();
-    // A cited clause can identify a reply, but cannot settle a larger message.
-    // Keep such messages as user context for reconsideration, not authority to resume.
-    if (response.quote !== answer || /^(?:请)?\s*(?:继续|接着做|照旧|continue|go on|keep going)[。.!！\s]*$/i.test(answer)) return settled;
     const questionRow = row(waiting.need, "assistant");
     const bound = matchingQuestion(questionRow, waiting.question, true)
       ?? matchingQuestion(questionRow, cite(waiting.question, "assistant"));
     if (!bound) return settled;
+    const conditional = /前提|条件是|只有.*才|尚待|还需|但(?:是)?|除非|\b(?:if|unless|provided|pending|subject to|as long as|but)\b/i.test(answer);
+    // A cited clause can identify a reply, but cannot settle a larger message.
+    // Keep such messages as user context for reconsideration, not authority to resume.
+    // The exception is an explicit refusal of this question: it closes this one
+    // wait, and every other clause stays live user context.
+    const refused = refusalAction(response.quote, bound.object);
+    if (response.quote !== answer && !refused) return settled;
+    if (/^(?:请)?\s*(?:继续|接着做|照旧|continue|go on|keep going)[。.!！\s]*$/i.test(answer)) return settled;
     if (bound.material) {
       const refusal = withoutSeparator(answer).match(/^(?:我)?(?:无法|不能|拒绝|不愿)提供\s*(.+)$/);
       if (refusal && decisionObject(refusal[1]) === bound.object) return { status: "on", waiting: null, humanReply: lastUser.id };
@@ -1042,6 +1061,16 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return v.next === "continue" ? { ...CONTINUE, humanReply: lastUser.id } : { status: "on", waiting: null, humanReply: lastUser.id };
     }
     const direct = /^(?:同意|不同意|可以|不可以|是|否|好|不|yes|no|i agree|i decline)[。.!！\s]*$/i.test(answer);
+    // Only this question's own object can turn a bare negation into a decision.
+    // A conditional refusal, or one taken back in a later clause, decides nothing.
+    if (refused) {
+      if (conditional || answer.replace(response.quote, "").includes(refused)) return settled;
+      // A reply that is nothing but the refusal is only that; anything more
+      // stays a user instruction the main session keeps working from.
+      const replyOnly = response.quote === answer ? lastUser.id : undefined;
+      return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
+        : { status: "on", waiting: null, humanReply: replyOnly };
+    }
     const explicit = /^(?:(?:我)?(?:不同意|不批准|不授权|同意|批准|授权|选择)\s*|(?:(?:yes|no),\s*)?(?:i )?(?:agree to|approve|authorize|choose|decline|reject)\s+)(.+)$/i.exec(withoutSeparator(answer));
     const replied = explicit && decisionObject(explicit[1]);
     // Only the exact asked form and its bound object can settle this question.
@@ -1051,7 +1080,6 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (refuses) return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
       : { status: "on", waiting: null, humanReply: replyOnly };
     const agreed = /^(?:(?:我)?(?:同意|批准|授权|可以|选择)|(?:是|好)[。.!！\s]*$|yes\b|i (?:agree|approve|authorize|choose)\b|choose\b|use\b)/i.test(response.quote);
-    const conditional = /前提|条件是|只有.*才|尚待|还需|但(?:是)?|除非|\b(?:if|unless|provided|pending|subject to|as long as|but)\b/i.test(answer);
     if (v.outcome !== "approved" || !agreed || conditional) return settled;
     return v.next === "continue" ? { ...CONTINUE, humanReply: replyOnly } : { status: "on", waiting: null, humanReply: replyOnly };
   }

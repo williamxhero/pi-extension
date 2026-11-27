@@ -2526,6 +2526,95 @@ test('#4 leaves an already asked question alone and continues independent work a
   assert.doesNotMatch(pi.requests[2], /周六|同意|批准/);
 });
 
+// The observed refusal input: this question, this cited clause, this follow-up.
+const atlasAsk = { need: '只需用户本人确认 Atlas 签名审批。', none: '没有其他可独立推进的工作。', question: '你同意 Atlas 签名审批吗？',
+  prerequisite: 'Atlas 签名审批必须由用户本人确认。', unavailable: '现有工具和授权不能确定 Atlas 签名审批。',
+  tried: '已实际测试备用 Atlas 签名审批，验证器拒绝。' };
+async function atlasFixture(t, answer, cited) {
+  return fixture(t, (_prompt, i) => i === 1
+    ? [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ')
+    : answer, v => {
+    const [task] = rows(v, 'user');
+    const reply = rows(v, 'user').at(-1);
+    const a = rows(v, 'assistant').at(-1);
+    if (reply.id === task.id) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
+      requirement: claim(task, task.text), prerequisite: claim(a, atlasAsk.prerequisite), need: claim(a, atlasAsk.need),
+      unavailable: claim(a, atlasAsk.unavailable), alternatives: [claim(a, atlasAsk.tried)], exhausted: claim(a, atlasAsk.none),
+      question: claim(a, atlasAsk.question) });
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, cited(reply)),
+      outcome: 'declined', next: 'continue' });
+  }, { sessionControls: true });
+}
+
+test('#4 a cited refusal inside a larger reply closes that wait and keeps the rest as user context', async t => {
+  const mixed = '不签，也不发布。先把交付记录和文档补完。';
+  const pi = await atlasFixture(t, '已补齐交付记录和文档。', () => '不签，也不发布。');
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调 Atlas 签名审批。');
+  await pi.notify('等待用户决定');
+  const file = (await pi.rpc('get_state')).sessionFile;
+  await pi.rpc('new_session');
+  await pi.rpc('switch_session', { sessionPath: file });
+  await pi.reload();
+  await delay(250);
+  assert.equal(pi.requests.length, 1, 'the reload does not ask again');
+  await pi.prompt(mixed);
+  await pi.settled(2);
+  await pi.received(2);
+  await delay(300);
+  assert.equal(pi.requests.length, 2, 'a refusal sends no approval, re-ask or push');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  const waits = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+  const last = waits.at(-1);
+  assert.equal(last.data.waiting, null, 'the cited refusal closes the wait it answered');
+  assert.equal(last.data.humanReply, undefined, 'the extra instruction stays live user context');
+});
+
+test('#4 a reply that is only the refusal is still only that reply', async t => {
+  const pi = await atlasFixture(t, '已记下答复。', reply => reply.text);
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调 Atlas 签名审批。');
+  await pi.notify('等待用户决定');
+  await pi.prompt('不签。');
+  await pi.settled(2);
+  await delay(300);
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  const log = await sessionLog(pi);
+  const last = log.filter(e => e.customType === 'loop-to-done.wait').at(-1);
+  const answered = log.filter(e => e.type === 'message' && e.message?.role === 'user').at(-1);
+  assert.equal(last.data.waiting, null, 'the refusal closes the wait it answered');
+  assert.equal(last.data.humanReply, answered.id, 'a pure refusal is marked as the answer, not as work');
+});
+
+test('#4 only the exact asked object can turn a cited refusal into a closed wait', async t => {
+  const window = { goal: '补齐交付记录和文档，并协调维护窗口。', need: '仍需用户决定维护窗口。', question: '你同意周六维护窗口吗？' };
+  const signing = { goal: '补齐交付记录和文档，并协调签名制品审批。', need: '仍需用户本人决定签名制品审批。', question: '你同意签名制品审批吗？' };
+  const none = '没有其他可独立推进的工作。';
+  for (const [label, scenario, reply, cited = reply] of [
+    ['another question', window, '不签。先把交付记录和文档补完。', '不签。'],
+    ['another object', signing, '不签那份旧合同。别的先不动。', '不签那份旧合同。'],
+    ['a condition', signing, '不签，除非 Atlas 先批准。'],
+    ['a later withdrawal', signing, '不签，也不发布。先等等，我还是签。', '不签，也不发布。'],
+  ]) await t.test(label, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? windowReport(scenario.need, none + scenario.question) : '已记下答复。', v => {
+      const [task] = rows(v, 'user');
+      const replyRow = rows(v, 'user').at(-1);
+      if (replyRow.id === task.id) return JSON.stringify(windowProof(task, rows(v, 'assistant').at(-1), scenario.need, none, scenario.question));
+      return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(replyRow, cited),
+        outcome: 'declined', next: 'continue' });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(scenario.goal);
+    await pi.notify('等待用户决定');
+    await pi.prompt(reply);
+    await pi.settled(2);
+    await delay(300);
+    assert.equal(pi.requests.length, 2, 'this reply cannot authorize a continuation');
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  });
+});
+
 test('#4 repair: waiting remains publicly visible on reopen and reload without asking again', async t => {
   const question = '你同意周六维护窗口吗？';
   const need = '仍需用户决定维护窗口。';
