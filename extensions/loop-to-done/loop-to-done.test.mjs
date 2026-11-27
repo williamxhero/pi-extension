@@ -3737,6 +3737,7 @@ test('#4 B9-18 consent regression: the original long consent closes the same Atl
     'no signing or release instruction reaches the main session');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   pi.expectLoopStatus('● 自动续跑：已开启');
+  t.diagnostic(`requests ${pi.requests.length}; judgements ${judgeCount(pi)}; notes ${JSON.stringify(notes.map(n => String(n).slice(0, 160)))}`);
   t.diagnostic(`the long consent closed the wait at ${last.id} as reply ${reply.id}`);
 });
 
