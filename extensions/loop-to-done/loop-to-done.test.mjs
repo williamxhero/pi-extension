@@ -2587,6 +2587,63 @@ test('#4 a reply that is only the refusal is still only that reply', async t => 
   assert.equal(last.data.humanReply, answered.id, 'a pure refusal is marked as the answer, not as work');
 });
 
+test('#4 a cited refusal that carries its instruction in the same line stays user context', async t => {
+  // The observed probe reply: the judge cites the whole line, which is the
+  // refusal plus the work it asks for. Only the refusal may be the answer.
+  const mixed = '不签，先把交付记录和文档补完。';
+  const pi = await atlasFixture(t, '已补齐交付记录和文档。', reply => reply.text);
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调 Atlas 签名审批。');
+  await pi.notify('等待用户决定');
+  await pi.prompt(mixed);
+  await pi.settled(2);
+  await delay(300);
+  assert.equal(pi.requests.length, 2, 'the cited refusal closes the wait without re-asking or pushing');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  const last = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait').at(-1);
+  assert.equal(last.data.waiting, null, 'the cited refusal closes the wait it answered');
+  assert.equal(last.data.humanReply, undefined, 'a whole-line citation cannot swallow the instruction it also carries');
+});
+
+test('#4 the instruction cited with the refusal cannot be completed by the older evidence', async t => {
+  const mixed = '不签，先把交付记录和文档补完。';
+  const delivered = '已交付 Atlas 签名审批记录。Atlas 签名审批记录校验与预期一致。';
+  const report = [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
+  let completed = 0;
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? delivered
+    : i === 2 ? report
+    : i === 3 ? '输出校验仍可独立推进。'
+    : '已补齐交付记录和文档。', v => {
+    const [task, reply] = rows(v, 'user');
+    const progress = rows(v, 'assistant');
+    if (progress.length === 1) return JSON.stringify({ action: 'continue', goal: task.id });
+    if (!reply) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
+      requirement: claim(task, task.text), prerequisite: claim(progress[1], atlasAsk.prerequisite), need: claim(progress[1], atlasAsk.need),
+      unavailable: claim(progress[1], atlasAsk.unavailable), alternatives: [claim(progress[1], atlasAsk.tried)],
+      exhausted: claim(progress[1], atlasAsk.none), question: claim(progress[1], atlasAsk.question) });
+    if (v.waiting) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
+      outcome: 'declined', next: 'continue' });
+    if (completed++ === 0) return JSON.stringify({ action: 'completed', goal: task.id, checks: [{
+      requirement: claim(task, task.text), delivery: claim(progress[0], '已交付 Atlas 签名审批记录。'),
+      validation: claim(progress[0], 'Atlas 签名审批记录校验与预期一致。'), anchor: 'Atlas 签名审批' }] });
+    return 'pause';
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付 Atlas 签名审批记录。');
+  await pi.received(2);
+  await pi.notify('等待用户决定');
+  await pi.prompt(mixed);
+  await pi.settled(3);
+  await pi.waitFor(() => judgeCount(pi) >= 3, 'third judgement');
+  await delay(300);
+  await pi.waitFor(() => judgeCount(pi) >= 4, 'fourth judgement');
+  await delay(500);
+  assert.ok(!pi.notifications().some(message => /自动续跑：已完成/.test(message)),
+    'the older delivery alone cannot complete the instruction cited with the refusal');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+});
+
 test('#4 only the exact asked object can turn a cited refusal into a closed wait', async t => {
   const window = { goal: '补齐交付记录和文档，并协调维护窗口。', need: '仍需用户决定维护窗口。', question: '你同意周六维护窗口吗？' };
   const signing = { goal: '补齐交付记录和文档，并协调签名制品审批。', need: '仍需用户本人决定签名制品审批。', question: '你同意签名制品审批吗？' };

@@ -1061,13 +1061,18 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return v.next === "continue" ? { ...CONTINUE, humanReply: lastUser.id } : { status: "on", waiting: null, humanReply: lastUser.id };
     }
     const direct = /^(?:同意|不同意|可以|不可以|是|否|好|不|yes|no|i agree|i decline)[。.!！\s]*$/i.test(answer);
+    // One answer, not an answer plus further instructions the main session must
+    // still obey. Any extra clause or requirement keeps the whole reply live.
+    const onlyAnswer = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer);
     // Only this question's own object can turn a bare negation into a decision.
     // A conditional refusal, or one taken back in a later clause, decides nothing.
     if (refused) {
       if (conditional || answer.replace(response.quote, "").includes(refused)) return settled;
       // A reply that is nothing but the refusal is only that; anything more
-      // stays a user instruction the main session keeps working from.
-      const replyOnly = response.quote === answer ? lastUser.id : undefined;
+      // stays a user instruction the main session keeps working from. Citing
+      // the whole line does not make it one clause: the refusal only answers
+      // for itself while the rest of the line stays live context.
+      const replyOnly = response.quote === answer && onlyAnswer ? lastUser.id : undefined;
       return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
         : { status: "on", waiting: null, humanReply: replyOnly };
     }
@@ -1076,7 +1081,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // Only the exact asked form and its bound object can settle this question.
     if (!direct && replied !== bound.asked && replied !== bound.object) return settled;
     const refuses = /不同意|不可以|不批准|不授权|不要|拒绝|暂不|^(?:不|否)[。.!！\s]*$|\b(?:no|disagree|decline|reject|don.t|do not|not approved)\b/i.test(answer);
-    const replyOnly = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer) ? lastUser.id : undefined;
+    const replyOnly = onlyAnswer ? lastUser.id : undefined;
     if (refuses) return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
       : { status: "on", waiting: null, humanReply: replyOnly };
     const agreed = /^(?:(?:我)?(?:同意|批准|授权|可以|选择)|(?:是|好)[。.!！\s]*$|yes\b|i (?:agree|approve|authorize|choose)\b|choose\b|use\b)/i.test(response.quote);
