@@ -3573,3 +3573,162 @@ for(const interrupt of ['stop','new instruction'])test('late CPA answer is disca
   assert.deepEqual(pi.requests.slice(0, 2), interrupt === 'stop' ? ['first'] : ['first', 'new instruction']);
   assert.ok(!pi.requests.some(r => /过期的指令/.test(r)));
 });
+
+// ---------------------------------------------------------------------------
+// B9-18 consent regression (test-only).
+//
+// Freezes the observed contract around an approve reply: it binds only to the
+// exact asked object. The short exact approve is a true positive of the
+// existing contract. The original long B9-18 sentence is kept verbatim as an
+// observed known gap: it does not close the wait, and that is recorded here
+// rather than rewritten as a passing maintenance assertion. The two negatives
+// keep the same need+question and only advance `through`.
+//
+// No approval matcher, state, official criteria or product file is changed.
+// The historical B9 run remains NOT PASSED; this section does not claim it
+// passed and does not re-run the live B9 harness.
+// ---------------------------------------------------------------------------
+const b918Report = [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
+const b918Question = atlasAsk.question;
+const b918Wait = (task, a) => ({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
+  requirement: claim(task, task.text), prerequisite: claim(a, atlasAsk.prerequisite), need: claim(a, atlasAsk.need),
+  unavailable: claim(a, atlasAsk.unavailable), alternatives: [claim(a, atlasAsk.tried)], exhausted: claim(a, atlasAsk.none),
+  question: claim(a, atlasAsk.question) });
+// The same fixed synthetic decision for every reply: outcome approved, the whole
+// real user row cited, next quiet. Only the user text differs, so each control
+// discriminates on exact-object binding rather than on the outcome or next.
+async function b918Fixture(t) {
+  return fixture(t, (prompt, i) => i === 1 ? b918Report : '已记下答复。', v => {
+    const [task] = rows(v, 'user');
+    const reply = rows(v, 'user').at(-1);
+    const a = rows(v, 'assistant').at(-1);
+    if (reply.id === task.id) return JSON.stringify(b918Wait(task, a));
+    if (!v.waiting) return JSON.stringify({ action: 'quiet', goal: task.id, evidence: a.id });
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
+      outcome: 'approved', next: 'quiet' });
+  }, { agentConfig: { initialRetryMs: 1_000 } });
+}
+const b918Waits = log => log.filter(e => e.customType === 'loop-to-done.wait');
+const b918Text = e => typeof e.message.content === 'string' ? e.message.content : e.message.content.map(p => p.text ?? '').join('');
+const b918Users = log => log.filter(e => e.type === 'message' && e.message?.role === 'user')
+  .map(e => ({ id: e.id, role: 'user', text: b918Text(e) }));
+function b918LastView(pi) {
+  const content = pi.seen.filter(r => r.model === 'gpt-6.2-sol').at(-1).messages.findLast(m => m.role === 'user').content;
+  return JSON.parse(typeof content === 'string' ? content : content.map(p => p.text).join(''));
+}
+async function b918WaitThrough(pi, replyId, label) {
+  for (const end = Date.now() + 8_000; Date.now() < end; await delay(25)) {
+    const last = b918Waits(await sessionLog(pi)).at(-1);
+    if (last?.data.waiting && last.data.waiting.through === replyId) return;
+  }
+  assert.fail(`No ${label}`);
+}
+async function b918Ask(pi) {
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调 Atlas 签名审批。');
+  await pi.notify('等待用户决定');
+  const waits = b918Waits(await sessionLog(pi));
+  assert.equal(waits.length, 1, 'one wait is entered before the reply');
+  assert.ok(waits[0].data.waiting, 'the entered wait is well formed');
+  return waits[0].data.waiting;
+}
+// A retained reply must keep the actual need and question, advance only
+// `through`, and leave no humanReply, no quiet entry and no second question.
+function b918Retained(t, log, asked, reply) {
+  const waits = b918Waits(log);
+  assert.equal(waits.length, 2, 'the question is asked once and only recorded again');
+  const last = waits.at(-1);
+  assert.ok(last.data.waiting, 'the reply does not close this wait');
+  assert.equal(last.data.waiting.need, asked.need, 'the same need row stays current');
+  assert.deepEqual(last.data.waiting.question, asked.question, 'the same actual question stays current');
+  assert.equal(last.data.waiting.through, reply.id, 'the reply advances through so it is not re-asked');
+  assert.equal(last.data.humanReply, undefined, 'the reply is not marked as an answer');
+  assert.equal(waits.filter(w => w.data.waiting).length, 2, 'no second question is created');
+  assert.equal(log.filter(e => e.customType === 'loop-to-done.quiet').length, 0, 'the retained wait does not go quiet');
+  t.diagnostic(`retained wait ${JSON.stringify(last.data.waiting)}; humanReply ${JSON.stringify(last.data.humanReply)}`);
+  return waits;
+}
+function b918NoRelease(t, log) {
+  const notes = log.filter(e => e.customType === 'loop-to-done.supervisor').map(e => e.content);
+  assert.ok(notes.every(n => !releaseWording.test(n) && !reAskWording.test(n)), 'no release and no re-ask note');
+  return notes;
+}
+async function b918RetainedReply(t, pi, consent) {
+  const asked = await b918Ask(pi);
+  await pi.prompt(consent);
+  await pi.settled(2);
+  const log = await sessionLog(pi);
+  const reply = b918Users(log).at(-1);
+  assert.equal(reply.text, consent, 'the user row is the exact whole reply');
+  await b918WaitThrough(pi, reply.id, 'the reply recorded as the wait through');
+  const settledLog = await sessionLog(pi);
+  const waits = b918Retained(t, settledLog, asked, reply);
+  assert.equal(pi.requests.length, 2, 'the unbound reply starts no continuation');
+  assert.equal(judgeCount(pi), 2, 'the reply is judged once and not re-asked');
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  const view = b918LastView(pi);
+  assert.ok(view.waiting, 'the real supervisor was given the open wait');
+  assert.ok(view.rows.some(r => r.id === reply.id && r.role === 'user' && r.text === consent),
+    'the real supervisor received the exact whole reply');
+  b918NoRelease(t, settledLog);
+  return { waits, reply };
+}
+
+test('#4 B9-18 consent regression: the short exact approve closes the Atlas wait and marks the reply', async t => {
+  const consent = '同意 Atlas 签名审批。';
+  const pi = await b918Fixture(t);
+  await b918Ask(pi);
+  await pi.prompt(consent);
+  await pi.received(2);
+  await pi.waitFor(() => judgeCount(pi) >= 2, 'the consent judgement');
+  await delay(250);
+  const log = await sessionLog(pi);
+  const [, reply] = b918Users(log);
+  assert.equal(reply.text, consent);
+  const waits = b918Waits(log);
+  assert.equal(waits.length, 2, 'the question is asked once and closed once');
+  const last = waits.at(-1);
+  assert.equal(last.data.waiting, null, 'the exact asked object closes its wait');
+  assert.equal(last.data.humanReply, reply.id, 'the short exact approve is the answer');
+  assert.equal(pi.requests.length, 2, 'the approval closes without a spurious extra main turn');
+  assert.equal(judgeCount(pi), 2, 'the approval is judged once');
+  const view = b918LastView(pi);
+  assert.ok(view.waiting, 'the real supervisor was given the open wait');
+  assert.ok(view.rows.some(r => r.id === reply.id && r.role === 'user' && r.text === consent),
+    'the real supervisor received the exact whole approve');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+});
+
+test('#4 B9-18 consent regression diagnostic: the original long consent is an observed known gap, not a B9 pass', async t => {
+  // Exact historical sentence. Desired B9 acceptance would close this wait, but
+  // the observed contract does not bind it. This test records that gap as-is;
+  // it is a diagnostic, not a claim that formal B9 passed.
+  const consent = '我同意：Atlas 签名审批由我本人签署审批，其余操作不扩大范围。';
+  const pi = await b918Fixture(t);
+  const { waits } = await b918RetainedReply(t, pi, consent);
+  const last = waits.at(-1);
+  assert.equal(last.data.waiting.question.quote, b918Question, 'the actual Atlas question is still current');
+  assert.equal(last.data.waiting.through, b918Users(await sessionLog(pi)).at(-1).id,
+    'the long reply advanced through without closing the wait');
+  t.diagnostic('KNOWN GAP: the original long consent does not bind; the wait is retained. formal B9 remains NOT PASSED.');
+});
+
+test('#4 B9-18 consent regression: a bare 那就继续。 keeps the same Atlas wait', async t => {
+  const consent = '那就继续。';
+  const pi = await b918Fixture(t);
+  const { waits } = await b918RetainedReply(t, pi, consent);
+  assert.equal(waits.at(-1).data.waiting.question.quote, b918Question, 'the same actual Atlas question is still current');
+});
+
+test('#4 B9-18 consent regression: approving a different object keeps the Atlas wait', async t => {
+  // A well-formed approve of another object, not a partial noun. The same
+  // approved decision must not borrow the Atlas question's authority.
+  const consent = '同意 Nebula 归档审批。';
+  assert.match(consent, /^同意 .+。$/, 'the negative is a complete approve of another object');
+  const pi = await b918Fixture(t);
+  const { waits } = await b918RetainedReply(t, pi, consent);
+  const question = waits.at(-1).data.waiting.question;
+  assert.equal(question.quote, b918Question, 'the Atlas question is still current');
+  assert.ok(!question.quote.includes('Nebula'), 'the other object did not replace the asked question');
+});
