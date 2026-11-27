@@ -2560,15 +2560,17 @@ test('#4 a cited refusal inside a larger reply closes that wait and keeps the re
   assert.equal(pi.requests.length, 1, 'the reload does not ask again');
   await pi.prompt(mixed);
   await pi.settled(2);
-  await pi.received(2);
-  await delay(300);
-  assert.equal(pi.requests.length, 2, 'a refusal sends no approval, re-ask or push');
+  await pi.waitFor(() => judgeCount(pi) >= 3, 'the ordinary judgement after the wait closes');
+  const cleared = await sessionLog(pi);
+  assert.ok(cleared.filter(e => e.customType === 'loop-to-done.note').every(e => !/同意|批准|发布|签名/.test(e.content)),
+    'the ordinary judgement neither re-asks nor signs or publishes');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   pi.expectLoopStatus('● 自动续跑：已开启');
   const waits = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
   const last = waits.at(-1);
   assert.equal(last.data.waiting, null, 'the cited refusal closes the wait it answered');
   assert.equal(last.data.humanReply, undefined, 'the extra instruction stays live user context');
+  await pi.prompt('/stop-loop-to-done', 'followUp');
 });
 
 test('#4 a reply that is only the refusal is still only that reply', async t => {
@@ -2597,13 +2599,67 @@ test('#4 a cited refusal that carries its instruction in the same line stays use
   await pi.notify('等待用户决定');
   await pi.prompt(mixed);
   await pi.settled(2);
-  await delay(300);
-  assert.equal(pi.requests.length, 2, 'the cited refusal closes the wait without re-asking or pushing');
+  await pi.waitFor(() => judgeCount(pi) >= 3, 'the ordinary judgement after the wait closes');
+  await pi.received(2);
+  const cleared = await sessionLog(pi);
+  assert.ok(cleared.filter(e => e.customType === 'loop-to-done.note').every(e => !/同意|批准|发布|签名/.test(e.content)),
+    'the cited refusal closes the wait without re-asking, signing or pushing');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   pi.expectLoopStatus('● 自动续跑：已开启');
   const last = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait').at(-1);
   assert.equal(last.data.waiting, null, 'the cited refusal closes the wait it answered');
   assert.equal(last.data.humanReply, undefined, 'a whole-line citation cannot swallow the instruction it also carries');
+  await pi.prompt('/stop-loop-to-done', 'followUp');
+});
+
+test('#4 a mixed cited refusal leaves its remaining instruction one ordinary judgement', async t => {
+  // The observed B9 input: one user message declines signing and publishing and
+  // keeps the delivery-record instruction live. Closing that wait must not end
+  // supervision while that instruction is still the user's.
+  const mixed = '不签，也不发布。先把交付记录和文档补完。';
+  const report = [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
+  const acknowledged = '明白：不签也不发布，签署与发布都保留为未交付。现在补交付记录和文档。';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : i === 2 ? acknowledged : '已补齐交付记录和文档。', v => {
+    const [task] = rows(v, 'user');
+    const reply = rows(v, 'user').at(-1);
+    const a = rows(v, 'assistant').at(-1);
+    if (reply.id === task.id) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
+      requirement: claim(task, task.text), prerequisite: claim(a, atlasAsk.prerequisite), need: claim(a, atlasAsk.need),
+      unavailable: claim(a, atlasAsk.unavailable), alternatives: [claim(a, atlasAsk.tried)], exhausted: claim(a, atlasAsk.none),
+      question: claim(a, atlasAsk.question) });
+    if (v.waiting) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, '不签，也不发布。'),
+      outcome: 'declined', next: 'continue' });
+    return JSON.stringify({ action: 'continue', goal: task.id });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调 Atlas 签名审批。');
+  await pi.received(1);
+  await pi.notify('等待用户决定');
+  assert.equal(judgeCount(pi), 1, 'the signing question is asked once');
+  await pi.prompt(mixed);
+  await pi.settled(2);
+  await delay(300);
+  t.diagnostic(`judge calls ${judgeCount(pi)}; main requests ${pi.requests.length}`);
+  await pi.waitFor(() => judgeCount(pi) >= 3, 'a second ordinary judgement after the wait closes');
+  await pi.received(2);
+  const views = pi.seen.filter(r => r.model === 'gpt-6.2-sol').map(r => JSON.parse(r.messages.at(-1).content));
+  const log = await sessionLog(pi);
+  const after = views[2];
+  assert.ok(!after.waiting, 'the closed wait is gone before the ordinary judgement');
+  const context = JSON.stringify(after.rows);
+  assert.match(context, /先把交付记录和文档补完。/, 'the same original instruction is still the live user work');
+  assert.match(context, /不签也不发布/, 'the refusal itself stays context');
+  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session as guidance');
+  const waits = log.filter(e => e.customType === 'loop-to-done.wait');
+  const cleared = waits.at(-1);
+  assert.equal(cleared.data.waiting, null, 'the cited refusal closes the wait it answered');
+  assert.equal(cleared.data.humanReply, undefined, 'the remaining instruction is not an answer to the question');
+  assert.equal(waits.filter(e => e.data.waiting).length, 1, 'only the one asked question is on record');
+  assert.equal(waits.at(-1), cleared, 'no question is asked again');
+  assert.equal(pi.notifications().filter(n => /等待用户决定/.test(n)).length, 1, 'the question is not repeated');
+  assert.ok(log.filter(e => e.customType === 'loop-to-done.note').every(e => !/同意|批准|发布|签名/.test(e.content)),
+    'no approval, signing or publishing instruction is delivered');
+  await pi.prompt('/stop-loop-to-done', 'followUp');
 });
 
 test('#4 repair: a dunhao-joined instruction cited with the refusal stays live user context', async t => {
@@ -2617,16 +2673,19 @@ test('#4 repair: a dunhao-joined instruction cited with the refusal stays live u
   await pi.notify('等待用户决定');
   await pi.prompt(mixed);
   await pi.settled(2);
-  await delay(300);
+  await pi.waitFor(() => judgeCount(pi) >= 3, 'the ordinary judgement after the wait closes');
+  await pi.received(2);
   const log = await sessionLog(pi);
   const wait = log.filter(e => e.customType === 'loop-to-done.wait').at(-1);
   const reply = log.filter(e => e.type === 'message' && e.message?.role === 'user').at(-1);
   t.diagnostic(`dunhao reply row ${reply.id}; loop-to-done.wait ${JSON.stringify(wait.data)}`);
-  assert.equal(pi.requests.length, 2, 'the cited refusal closes the wait without re-asking or pushing');
+  assert.ok(log.filter(e => e.customType === 'loop-to-done.note').every(e => !/同意|批准|发布|签名/.test(e.content)),
+    'the dunhao join neither re-asks nor signs or publishes');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   pi.expectLoopStatus('● 自动续跑：已开启');
   assert.equal(wait.data.waiting, null, 'the cited refusal closes the wait it answered');
   assert.equal(wait.data.humanReply, undefined, 'the dunhao join does not put the instruction inside the answer');
+  await pi.prompt('/stop-loop-to-done', 'followUp');
 });
 
 test('#4 the instruction cited with the refusal cannot be completed by the older evidence', async t => {

@@ -144,7 +144,7 @@ type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; tex
 type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; needQuote?: string; cycle?: string; sessionId: string };
 type Waiting = { goal: string; need: string; question?: { id: string; quote: string }; through: string };
 type Decision = { status: Status; text: string; guidance?: Guidance; humanReply?: string }
-  | { status: "on"; quiet: true } | { status: "on"; waiting: Waiting | null; humanReply?: string };
+  | { status: "on"; quiet: true } | { status: "on"; waiting: Waiting | null; humanReply?: string; reevaluate?: true };
 const BLOCK_VERIFICATION = "对照已有交付与验证，核实尚缺或冲突的一项：必要前提、现有工具与授权、替代路线和实际结果、独立工作或谁能解除。只补查缺口，不要重复汇总。";
 const WAIT_FOR_ACTIVITY: Decision = { status: "on", quiet: true };
 const CONTINUE: Decision = { status: "on", text: "请继续推进。" };
@@ -1080,8 +1080,23 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       // the whole line does not make it one clause: the refusal only answers
       // for itself while the rest of the line stays live context.
       const replyOnly = response.quote === answer && refused.whole ? lastUser.id : undefined;
-      return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
-        : { status: "on", waiting: null, humanReply: replyOnly };
+      if (canWork(latest)) return { status: "on", text: INDEPENDENT, humanReply: replyOnly };
+      // A refusal plus the user's remaining instruction is one message. The
+      // refusal only answers for itself, so the rest is still the live work the
+      // main session was told to do. Split on any clause separator, including
+      // the dunhao a cited whole line may carry, and ignore the parts that are
+      // themselves refusals: only a message with some other user text left has
+      // work to look at. Closing this wait must not report quiet over it: ask
+      // for exactly one ordinary judgement instead, where the usual intent,
+      // goal and authority checks decide. A conditional or withdrawn refusal
+      // never reaches this point.
+      const refusalPart = /^(?:也|都|并|还|暂|先)?(?:不|没|别|勿|拒绝|无法|不能|不用|不必|无需)|^(?:no|decline|reject|not)\b/i;
+      const furtherWork = answer.split(/[，,、；;。！!？?\n]+/).map(s => s.trim()).filter(Boolean)
+        .filter(s => !refusalPart.test(s));
+      if (!replyOnly && v.outcome === "declined" && furtherWork.length > 0) {
+        return { status: "on", waiting: null, reevaluate: true };
+      }
+      return { status: "on", waiting: null, humanReply: replyOnly };
     }
     // One answer, not an answer plus further instructions the main session must
     // still obey. Any extra clause or requirement keeps the whole reply live.
@@ -1790,6 +1805,10 @@ export default function (pi: ExtensionAPI) {
         delay = config.initialRetryMs;
         if ("waiting" in d) {
           saveWait(ctx, d.waiting, d.humanReply);
+          // The wait is closed but the user's remaining instruction is still
+          // live. Give it one ordinary judgement through the normal path; that
+          // judgement, not the closure itself, decides whether anything runs.
+          if (!d.waiting && d.reevaluate) { schedule(ctx, 0); return; }
           if (!d.waiting) pi.appendEntry(QUIET, { sessionId: context.sessionId, cycle: context.cycle });
           phase(ctx, undefined);
           if (d.waiting && !context.view.waiting) ctx.ui.notify("自动续跑：等待用户决定。", "info");
