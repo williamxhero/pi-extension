@@ -152,6 +152,8 @@ const INDEPENDENT = "先推进并验证你已找到的独立工作，只在已�
 const VERIFY_SCOPE: Decision = { status: "on", text: "先核实这条路线是否为当前任务所需，以及用户允许做到哪里。" };
 const labels: Record<Status, string> = { stopped: "■ 自动续跑：手动停止", on: "● 自动续跑：已开启", off: "○ 自动续跑：已关闭", completed: "✓ 自动续跑：已完成", blocked: "■ 自动续跑：硬阻塞" };
 const waitingLabel = "● 自动续跑：等待用户决定";
+const corruptLabel = "● 自动续跑：等待记录损坏，已暂停";
+const corruptNotice = "自动续跑：等待记录损坏，已暂停";
 
 function restored(v: unknown, id: string): Status | undefined {
   if (!isRecord(v) || v.sessionId !== id) return;
@@ -177,18 +179,30 @@ function savedState(ctx: ExtensionContext, sessionId: string) {
   }
 }
 
-function waitingOn(branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, sessionId: string, cycle: string | undefined): Waiting | undefined {
+/** The latest WAIT row this session and cycle own: gone, unreadable, or usable. */
+function readWait(branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, sessionId: string, cycle: string | undefined):
+  { kind: "absent" } | { kind: "corrupt" } | { kind: "valid"; waiting: Waiting } {
   const entry = branch.findLast(e => e.type === "custom" && e.customType === WAIT && isRecord(e.data)
     && e.data.sessionId === sessionId && e.data.cycle === cycle);
-  if (entry?.type !== "custom" || !isRecord(entry.data) || !isRecord(entry.data.waiting)) return;
+  // No row of ours, or our own record of a cleared wait: nothing is being awaited.
+  if (entry?.type !== "custom" || !isRecord(entry.data) || entry.data.waiting === null) return { kind: "absent" };
+  // A row that still records a wait but no longer binds to the rows it cites is
+  // neither absent nor approved; it may not stand in for either of them.
+  if (!isRecord(entry.data.waiting)) return { kind: "corrupt" };
   const { goal, need, question, through } = entry.data.waiting;
-  if (typeof goal !== "string" || typeof need !== "string" || typeof through !== "string") return;
+  if (typeof goal !== "string" || typeof need !== "string" || typeof through !== "string") return { kind: "corrupt" };
   const has = (id: string, role: "user" | "assistant") => branch.some(e => e.id === id && e.type === "message" && e.message.role === role);
-  if (!has(goal, "user") || !has(through, "user") || !has(need, "assistant")) return;
-  if (question === undefined) return { goal, need, through };
+  if (!has(goal, "user") || !has(through, "user") || !has(need, "assistant")) return { kind: "corrupt" };
+  if (question === undefined) return { kind: "valid", waiting: { goal, need, through } };
   if (isRecord(question) && typeof question.id === "string" && typeof question.quote === "string" && has(question.id, "assistant")) {
-    return { goal, need, through, question: { id: question.id, quote: question.quote } };
+    return { kind: "valid", waiting: { goal, need, through, question: { id: question.id, quote: question.quote } } };
   }
+  return { kind: "corrupt" };
+}
+
+function waitingOn(branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>, sessionId: string, cycle: string | undefined): Waiting | undefined {
+  const read = readWait(branch, sessionId, cycle);
+  return read.kind === "valid" ? read.waiting : undefined;
 }
 
 function snapshot(ctx: ExtensionContext, budgetChars: number) {
@@ -1793,10 +1807,17 @@ export default function (pi: ExtensionAPI) {
   function schedule(ctx: ExtensionContext, ms: number) {
     const epoch = generation;
     const current = () => generation === epoch && status === "on" && ctx.isIdle() && !ctx.hasPendingMessages();
+    const held = () => {
+      const id = ctx.sessionManager.getSessionId();
+      return readWait(ctx.sessionManager.getBranch(), id, savedState(ctx, id)?.id).kind === "corrupt";
+    };
     phase(ctx, ms ? `retry:${ms / 1000}` : "judging");
     timer = setTimeout(async () => {
       timer = undefined;
       if (!current()) return;
+      // A timer armed while the record was readable may fire after it stopped
+      // binding. Hold it here too; a cleared phase alone would look like quiet.
+      if (held()) { holdCorrupt(ctx); return; }
       // Settings may have changed while this session sat idle; a save in the web
       // client applies to the next supervision without a reload.
       refresh(ctx);
@@ -1848,13 +1869,22 @@ export default function (pi: ExtensionAPI) {
   function showResult(ctx: ExtensionContext, waiting = false) {
     ctx.ui.setStatus(`${NAME}.result`, status === "completed" || status === "blocked" ? labels[status] : waiting ? waitingLabel : undefined);
   }
+  function holdCorrupt(ctx: ExtensionContext) {
+    phase(ctx, undefined);
+    ctx.ui.setStatus(`${NAME}.result`, corruptLabel);
+    ctx.ui.notify(corruptNotice, "warning");
+  }
   function armIdleTask(ctx: ExtensionContext) {
     if (!ctx.isIdle() || ctx.hasPendingMessages()) { phase(ctx, "turn"); return "waiting"; }
     const branch = ctx.sessionManager.getBranch();
     const user = branch.findLast(e => e.type === "message" && e.message.role === "user");
     const id = ctx.sessionManager.getSessionId();
     const cycle = savedState(ctx, id)?.id;
-    const waiting = waitingOn(branch, id, cycle);
+    const wait = readWait(branch, id, cycle);
+    const waiting = wait.kind === "valid" ? wait.waiting : undefined;
+    // An unreadable record is a hold, not the absence of a wait: no timer, no
+    // second ask, no continuation, no clear, and no generic waiting-user label.
+    if (wait.kind === "corrupt") { holdCorrupt(ctx); return "corrupt"; }
     const awaitingReply = !!waiting && waiting.through === user?.id;
     showResult(ctx, awaitingReply);
     if (awaitingReply) {
@@ -1889,6 +1919,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerCommand(NAME, { description: "开启监督续跑", handler: async (_args, ctx) => {
     if (status !== "on") enable(ctx);
     const state = armIdleTask(ctx);
+    if (state === "corrupt") return;
     ctx.ui.notify(state === "judging" ? "已开启自动续跑，正在检查当前任务。"
       : state === "human" ? "自动续跑：等待用户决定。"
       : state === "quiet" ? "自动续跑保持开启，等待新输入或新进展。" : "已开启自动续跑，等待本轮或首个任务结束。", "info");
