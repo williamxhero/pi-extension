@@ -322,12 +322,22 @@ function independentWork(text: string): boolean {
 // action this question's object names can close that one wait: a bare
 // "不<action>" is read against the bound object, so a refusal about another
 // object stays waiting instead of borrowing this question's authority.
-function refusalAction(quote: string, object: string): string | undefined {
+// The bare glyph 签 also sits inside objects that are not a signing decision
+// (a backup or audit record of signed files), so it needs the asked object to
+// end in the approval the signing is about.
+const signingApproval = /(?:签名|签署|签字)(?:[\u3400-\u9fff]{0,4})(?:审批|批准|授权|确认|决定|同意)$/;
+const signingObject = /(?:^|[^\u3400-\u9fff])(?:签名|签署|签字)$/;
+const signingDecision = (object: string) => signingApproval.test(object) || signingObject.test(object);
+function refusalAction(quote: string, object: string): { action: string; whole: boolean } | undefined {
   const bound = decisionObject(object);
-  for (const part of quote.split(/[，,、]/)) {
+  const parts = quote.split(/[，,、]/).map(part => part.trim()).filter(Boolean);
+  for (const part of parts) {
     const negated = /^(?:我)?(?:先|暂时|还是|也|都|并)?(?:不|拒绝|不会|不想)\s*([\u3400-\u9fff]{1,4})$/u.exec(withoutSeparator(part).trim());
     const action = negated?.[1]?.trim();
-    if (action && bound.includes(action)) return action;
+    if (!action || (action === "签" ? !signingDecision(bound) : !bound.includes(action))) continue;
+    // The message is that refusal and nothing else only when no other clause
+    // is left beside it; any other join keeps the message as user context.
+    return { action, whole: parts.length === 1 };
   }
 }
 
@@ -1061,21 +1071,21 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return v.next === "continue" ? { ...CONTINUE, humanReply: lastUser.id } : { status: "on", waiting: null, humanReply: lastUser.id };
     }
     const direct = /^(?:同意|不同意|可以|不可以|是|否|好|不|yes|no|i agree|i decline)[。.!！\s]*$/i.test(answer);
-    // One answer, not an answer plus further instructions the main session must
-    // still obey. Any extra clause or requirement keeps the whole reply live.
-    const onlyAnswer = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer);
     // Only this question's own object can turn a bare negation into a decision.
     // A conditional refusal, or one taken back in a later clause, decides nothing.
     if (refused) {
-      if (conditional || answer.replace(response.quote, "").includes(refused)) return settled;
+      if (conditional || answer.replace(response.quote, "").includes(refused.action)) return settled;
       // A reply that is nothing but the refusal is only that; anything more
       // stays a user instruction the main session keeps working from. Citing
       // the whole line does not make it one clause: the refusal only answers
       // for itself while the rest of the line stays live context.
-      const replyOnly = response.quote === answer && onlyAnswer ? lastUser.id : undefined;
+      const replyOnly = response.quote === answer && refused.whole ? lastUser.id : undefined;
       return canWork(latest) ? { status: "on", text: INDEPENDENT, humanReply: replyOnly }
         : { status: "on", waiting: null, humanReply: replyOnly };
     }
+    // One answer, not an answer plus further instructions the main session must
+    // still obey. Any extra clause or requirement keeps the whole reply live.
+    const onlyAnswer = clauses(answer).length === 1 && !/[,，:：]|另外|同时|要求|必须|仅限|also|must|please/i.test(answer);
     const explicit = /^(?:(?:我)?(?:不同意|不批准|不授权|同意|批准|授权|选择)\s*|(?:(?:yes|no),\s*)?(?:i )?(?:agree to|approve|authorize|choose|decline|reject)\s+)(.+)$/i.exec(withoutSeparator(answer));
     const replied = explicit && decisionObject(explicit[1]);
     // Only the exact asked form and its bound object can settle this question.

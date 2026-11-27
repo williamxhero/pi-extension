@@ -2606,6 +2606,29 @@ test('#4 a cited refusal that carries its instruction in the same line stays use
   assert.equal(last.data.humanReply, undefined, 'a whole-line citation cannot swallow the instruction it also carries');
 });
 
+test('#4 repair: a dunhao-joined instruction cited with the refusal stays live user context', async t => {
+  // The same observed reply, joined with a dunhao instead of a comma. A
+  // separator the code does not know about must not make the whole message
+  // the answer: only a message that is nothing but the refusal may be it.
+  const mixed = '不签、先把交付记录和文档补完。';
+  const pi = await atlasFixture(t, '已补齐交付记录和文档。', reply => reply.text);
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调 Atlas 签名审批。');
+  await pi.notify('等待用户决定');
+  await pi.prompt(mixed);
+  await pi.settled(2);
+  await delay(300);
+  const log = await sessionLog(pi);
+  const wait = log.filter(e => e.customType === 'loop-to-done.wait').at(-1);
+  const reply = log.filter(e => e.type === 'message' && e.message?.role === 'user').at(-1);
+  t.diagnostic(`dunhao reply row ${reply.id}; loop-to-done.wait ${JSON.stringify(wait.data)}`);
+  assert.equal(pi.requests.length, 2, 'the cited refusal closes the wait without re-asking or pushing');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  assert.equal(wait.data.waiting, null, 'the cited refusal closes the wait it answered');
+  assert.equal(wait.data.humanReply, undefined, 'the dunhao join does not put the instruction inside the answer');
+});
+
 test('#4 the instruction cited with the refusal cannot be completed by the older evidence', async t => {
   const mixed = '不签，先把交付记录和文档补完。';
   const delivered = '已交付 Atlas 签名审批记录。Atlas 签名审批记录校验与预期一致。';
@@ -2644,6 +2667,48 @@ test('#4 the instruction cited with the refusal cannot be completed by the older
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
 });
 
+test('#4 repair: the dunhao instruction cited with the refusal cannot be completed by older evidence', async t => {
+  const mixed = '不签、先把交付记录和文档补完。';
+  const delivered = '已交付 Atlas 签名审批记录。Atlas 签名审批记录校验与预期一致。';
+  const report = [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
+  let completed = 0;
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? delivered
+    : i === 2 ? report
+    : i === 3 ? '输出校验仍可独立推进。'
+    : '已补齐交付记录和文档。', v => {
+    const [task, reply] = rows(v, 'user');
+    const progress = rows(v, 'assistant');
+    if (progress.length === 1) return JSON.stringify({ action: 'continue', goal: task.id });
+    if (!reply) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
+      requirement: claim(task, task.text), prerequisite: claim(progress[1], atlasAsk.prerequisite), need: claim(progress[1], atlasAsk.need),
+      unavailable: claim(progress[1], atlasAsk.unavailable), alternatives: [claim(progress[1], atlasAsk.tried)],
+      exhausted: claim(progress[1], atlasAsk.none), question: claim(progress[1], atlasAsk.question) });
+    if (v.waiting) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
+      outcome: 'declined', next: 'continue' });
+    if (completed++ === 0) return JSON.stringify({ action: 'completed', goal: task.id, checks: [{
+      requirement: claim(task, task.text), delivery: claim(progress[0], '已交付 Atlas 签名审批记录。'),
+      validation: claim(progress[0], 'Atlas 签名审批记录校验与预期一致。'), anchor: 'Atlas 签名审批' }] });
+    return 'pause';
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付 Atlas 签名审批记录。');
+  await pi.received(2);
+  await pi.notify('等待用户决定');
+  await pi.prompt(mixed);
+  await pi.settled(3);
+  const answered = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait').at(-1);
+  const replyRow = (await sessionLog(pi)).filter(e => e.type === 'message' && e.message?.role === 'user').at(-1);
+  t.diagnostic(`dunhao reply row ${replyRow.id}; loop-to-done.wait ${JSON.stringify(answered.data)}`);
+  await pi.waitFor(() => judgeCount(pi) >= 3, 'third judgement');
+  await delay(300);
+  await pi.waitFor(() => judgeCount(pi) >= 4, 'fourth judgement');
+  await delay(500);
+  t.diagnostic(`notifications ${JSON.stringify(pi.notifications())}`);
+  assert.ok(!pi.notifications().some(message => /自动续跑：已完成/.test(message)),
+    'the older delivery alone cannot complete the instruction cited with the dunhao');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+});
+
 test('#4 only the exact asked object can turn a cited refusal into a closed wait', async t => {
   const window = { goal: '补齐交付记录和文档，并协调维护窗口。', need: '仍需用户决定维护窗口。', question: '你同意周六维护窗口吗？' };
   const signing = { goal: '补齐交付记录和文档，并协调签名制品审批。', need: '仍需用户本人决定签名制品审批。', question: '你同意签名制品审批吗？' };
@@ -2670,6 +2735,43 @@ test('#4 only the exact asked object can turn a cited refusal into a closed wait
     assert.equal(pi.requests.length, 2, 'this reply cannot authorize a continuation');
     pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
   });
+});
+
+test('#4 repair: a bare refusal cannot answer a non-signing approval whose object only contains 签', async t => {
+  // 签名审计记录备份 is a backup decision, not a signing decision. The bare
+  // glyph 签 inside that object must not turn 不签。 into an answer to it.
+  const ask = { anchor: '签名审计记录备份', need: '只需用户本人确认签名审计记录备份。', none: '没有其他可独立推进的工作。',
+    question: '你同意签名审计记录备份吗？', prerequisite: '签名审计记录备份必须由用户本人确认。',
+    unavailable: '现有工具和授权不能确定签名审计记录备份。', tried: '已实际测试备用签名审计记录备份，验证器拒绝。' };
+  const report = [ask.prerequisite, ask.unavailable, ask.tried, ask.need, ask.none + ask.question].join(' ');
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '已记下答复。', v => {
+    const [task] = rows(v, 'user');
+    const reply = rows(v, 'user').at(-1);
+    const a = rows(v, 'assistant').at(-1);
+    if (reply.id === task.id) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: ask.anchor,
+      requirement: claim(task, task.text), prerequisite: claim(a, ask.prerequisite), need: claim(a, ask.need),
+      unavailable: claim(a, ask.unavailable), alternatives: [claim(a, ask.tried)], exhausted: claim(a, ask.none),
+      question: claim(a, ask.question) });
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
+      outcome: 'declined', next: 'continue' });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('补齐交付记录和文档，并协调签名审计记录备份。');
+  await pi.notify('等待用户决定');
+  await pi.prompt('不签。');
+  await pi.settled(2);
+  await delay(300);
+  const log = await sessionLog(pi);
+  const waits = log.filter(e => e.customType === 'loop-to-done.wait');
+  const original = waits.at(-2), wait = waits.at(-1);
+  const reply = log.filter(e => e.type === 'message' && e.message?.role === 'user').at(-1);
+  t.diagnostic(`bare refusal row ${reply.id}; asked ${JSON.stringify(original.data.waiting)}; loop-to-done.wait ${JSON.stringify(wait.data)}`);
+  assert.equal(pi.requests.length, 2, 'no guidance, re-ask or approval before the asked object is answered');
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  assert.equal(wait.data.waiting?.goal, original.data.waiting.goal, 'the same pending item is retained');
+  assert.equal(wait.data.waiting?.need, original.data.waiting.need, 'the pending item is still the same need record');
+  assert.deepEqual(wait.data.waiting?.question, original.data.waiting.question, 'the same asked object is retained');
+  assert.equal(wait.data.humanReply, undefined, 'a bare refusal does not hide the reply that left this wait open');
 });
 
 test('#4 repair: waiting remains publicly visible on reopen and reload without asking again', async t => {
