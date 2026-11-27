@@ -154,6 +154,13 @@ const labels: Record<Status, string> = { stopped: "■ 自动续跑：手动停�
 const waitingLabel = "● 自动续跑：等待用户决定";
 const corruptLabel = "● 自动续跑：等待记录损坏，已暂停";
 const corruptNotice = "自动续跑：等待记录损坏，已暂停";
+// One corrupt-wait warning per session and cycle. ctx.reload() re-imports this
+// module, so the small ephemeral map lives on globalThis and is never persisted.
+const CORRUPT_EPISODES = Symbol.for("loop-to-done.corrupt-episodes");
+function corruptEpisodes(): Map<string, string> {
+  const host = globalThis as unknown as { [key: symbol]: Map<string, string> | undefined };
+  return host[CORRUPT_EPISODES] ??= new Map<string, string>();
+}
 
 function restored(v: unknown, id: string): Status | undefined {
   if (!isRecord(v) || v.sessionId !== id) return;
@@ -1807,9 +1814,12 @@ export default function (pi: ExtensionAPI) {
   function schedule(ctx: ExtensionContext, ms: number) {
     const epoch = generation;
     const current = () => generation === epoch && status === "on" && ctx.isIdle() && !ctx.hasPendingMessages();
-    const held = () => {
+    const holdIfCorrupt = () => {
       const id = ctx.sessionManager.getSessionId();
-      return readWait(ctx.sessionManager.getBranch(), id, savedState(ctx, id)?.id).kind === "corrupt";
+      const cycle = savedState(ctx, id)?.id;
+      if (readWait(ctx.sessionManager.getBranch(), id, cycle).kind === "corrupt") { holdCorrupt(ctx); return true; }
+      corruptEpisodes().delete(id);
+      return false;
     };
     phase(ctx, ms ? `retry:${ms / 1000}` : "judging");
     timer = setTimeout(async () => {
@@ -1817,7 +1827,7 @@ export default function (pi: ExtensionAPI) {
       if (!current()) return;
       // A timer armed while the record was readable may fire after it stopped
       // binding. Hold it here too; a cleared phase alone would look like quiet.
-      if (held()) { holdCorrupt(ctx); return; }
+      if (holdIfCorrupt()) return;
       // Settings may have changed while this session sat idle; a save in the web
       // client applies to the next supervision without a reload.
       refresh(ctx);
@@ -1872,6 +1882,11 @@ export default function (pi: ExtensionAPI) {
   function holdCorrupt(ctx: ExtensionContext) {
     phase(ctx, undefined);
     ctx.ui.setStatus(`${NAME}.result`, corruptLabel);
+    const id = ctx.sessionManager.getSessionId();
+    const cycle = savedState(ctx, id)?.id ?? "";
+    const episodes = corruptEpisodes();
+    if (episodes.get(id) === cycle) return;
+    episodes.set(id, cycle);
     ctx.ui.notify(corruptNotice, "warning");
   }
   function armIdleTask(ctx: ExtensionContext) {
@@ -1885,6 +1900,7 @@ export default function (pi: ExtensionAPI) {
     // An unreadable record is a hold, not the absence of a wait: no timer, no
     // second ask, no continuation, no clear, and no generic waiting-user label.
     if (wait.kind === "corrupt") { holdCorrupt(ctx); return "corrupt"; }
+    corruptEpisodes().delete(id);
     const awaitingReply = !!waiting && waiting.through === user?.id;
     showResult(ctx, awaitingReply);
     if (awaitingReply) {

@@ -22,7 +22,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -39,8 +39,12 @@ const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest(
 const expectedRuntimeSha = process.env.B918_EXPECTED_SHA?.trim().toLowerCase();
 if (expectedRuntimeSha) assert.equal(sha256(extension), expectedRuntimeSha, "the selected runtime matches the pinned preflight runtime");
 
-const SID = "b9180000-0000-4000-8000-000000000001";
-const CYCLE = "b918cycle0001";
+let caseNo = 0;
+function caseIds() {
+  const n = ++caseNo;
+  return { sid: `b9180000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    cycle: `b918cycle${String(n).padStart(4, "0")}` };
+}
 const GOAL = "在当前项目内交付并验证导出功能。";
 const ASSISTANT = "已检查导出代码与验证步骤。";
 const CORRUPT_TEXT = "等待记录损坏，已暂停";
@@ -98,28 +102,29 @@ async function fireTimer(t, timer) {
   try { await timer.fn(); } finally { restoreTimers(); }
 }
 
-function stateRow() {
-  return { type: "custom", customType: "loop-to-done.state", id: CYCLE, parentId: null, timestamp: "2026-11-28T00:00:00.000Z",
-    data: { sessionId: SID, status: "on", enabled: true } };
+function stateRow(sid, cycle) {
+  return { type: "custom", customType: "loop-to-done.state", id: cycle, parentId: null, timestamp: "2026-11-28T00:00:00.000Z",
+    data: { sessionId: sid, status: "on", enabled: true } };
 }
-function baseBranch() {
+function baseBranch(sid, cycle) {
   return [
-    stateRow(),
-    { type: "message", id: "u1", parentId: CYCLE, timestamp: "2026-11-28T00:00:01.000Z",
+    stateRow(sid, cycle),
+    { type: "message", id: "u1", parentId: cycle, timestamp: "2026-11-28T00:00:01.000Z",
       message: { role: "user", content: GOAL, timestamp: 1 } },
     { type: "message", id: "a1", parentId: "u1", timestamp: "2026-11-28T00:00:02.000Z",
       message: { role: "assistant", content: ASSISTANT, stopReason: "stop", timestamp: 2 } },
   ];
 }
-function pushWait(branch, need) {
+function pushWait(branch, need, sid, cycle) {
   const row = { type: "custom", customType: "loop-to-done.wait", id: "w1", parentId: branch.at(-1).id,
     timestamp: "2026-11-28T00:00:03.000Z",
-    data: { sessionId: SID, cycle: CYCLE, waiting: { goal: "u1", need, through: "u1" } } };
+    data: { sessionId: sid, cycle, waiting: { goal: "u1", need, through: "u1" } } };
   branch.push(row);
   return row;
 }
 
 function makeHarness(branch, options = {}) {
+  const sid = options.sid;
   const statuses = new Map();
   const notices = [];
   const appended = [];
@@ -148,7 +153,7 @@ function makeHarness(branch, options = {}) {
     isIdle: () => true,
     hasPendingMessages: () => false,
     sessionManager: {
-      getSessionId: () => SID,
+      getSessionId: () => sid,
       getEntries: () => branch,
       getBranch: () => branch,
       getLeafId: () => branch.at(-1)?.id ?? null,
@@ -183,7 +188,7 @@ function assertNoGenericWaiting(harness) {
     "corrupt is not announced as the ordinary waiting-user hold");
 }
 
-function assertCorruptHold(t, harness, { expectedCalls, waitBefore }) {
+function assertCorruptHold(t, harness, { expectedCalls, waitBefore, expectedNotices = 1 }) {
   t.diagnostic(`timers=${JSON.stringify(harness.timers?.list?.map((x) => ({ ms: x.ms, cleared: x.cleared })) ?? [])} ` +
     `calls=${harness.calls.length} sends=${harness.sends.length} ` +
     `result=${JSON.stringify(harness.lastStatus("loop-to-done.result"))} notices=${JSON.stringify(harness.notices)}`);
@@ -203,6 +208,8 @@ function assertCorruptHold(t, harness, { expectedCalls, waitBefore }) {
     "the durable supervision state is unchanged");
   assert.equal(harness.appended.filter((e) => e.customType === "loop-to-done.wait").length, 0,
     "no wait row is appended");
+  const noticed = harness.notices.filter((n) => n.message.includes(CORRUPT_TEXT)).length;
+  assert.equal(noticed, expectedNotices, `exactly ${expectedNotices} corrupt notice(s) are emitted for this episode`);
 }
 
 async function armAtSessionStart(harness) {
@@ -237,13 +244,14 @@ async function assertEntryAndCommandHold(t, harness, expectedCalls) {
 }
 
 async function runInitialTimerCase(t, need, label) {
-  const branch = baseBranch();
-  const harness = makeHarness(branch, { judge: continueResult });
+  const { sid, cycle } = caseIds();
+  const branch = baseBranch(sid, cycle);
+  const harness = makeHarness(branch, { sid, judge: continueResult });
   await armAtSessionStart(harness);
   assert.equal(pendingTimers(harness.timers).length, 1, "the initial timer is armed");
   assert.equal(harness.lastStatus("loop-to-done.phase"), "judging");
   if (need === "deadbeef") assert.ok(!branch.some((e) => e.id === need), "the cited need id exists nowhere");
-  const wait = pushWait(branch, need);
+  const wait = pushWait(branch, need, sid, cycle);
   if (need === "u1") {
     const cited = branch.find((e) => e.id === need);
     assert.equal(cited?.type, "message");
@@ -258,8 +266,10 @@ async function runInitialTimerCase(t, need, label) {
 }
 
 async function runRetryCase(t, need, label) {
-  const branch = baseBranch();
+  const { sid, cycle } = caseIds();
+  const branch = baseBranch(sid, cycle);
   const harness = makeHarness(branch, {
+    sid,
     judge: (call) => {
       if (call === 1) throw new Error("mock supervisor transient failure");
       return continueResult();
@@ -276,7 +286,7 @@ async function runRetryCase(t, need, label) {
   assert.equal(retry.ms, 30_000, "the retry timer uses the default initial retry interval");
   assert.equal(harness.lastStatus("loop-to-done.phase"), "retry:30", "the retry phase was actually set");
   if (need === "deadbeef") assert.ok(!branch.some((e) => e.id === need), "the cited need id exists nowhere");
-  const wait = pushWait(branch, need);
+  const wait = pushWait(branch, need, sid, cycle);
   if (need === "u1") {
     const cited = branch.find((e) => e.id === need);
     assert.equal(cited?.type, "message");
@@ -306,9 +316,10 @@ test("B9-18 corrupt WAIT: a wrong-role cited row at retry after a transient fail
 });
 
 test("B9-18 corrupt WAIT: an intact valid wait stays quiet", async (t) => {
-  const branch = baseBranch();
-  const harness = makeHarness(branch, { judge: () => { throw new Error("a valid wait must not be judged"); } });
-  const wait = pushWait(branch, "a1");
+  const { sid, cycle } = caseIds();
+  const branch = baseBranch(sid, cycle);
+  const harness = makeHarness(branch, { sid, judge: () => { throw new Error("a valid wait must not be judged"); } });
+  const wait = pushWait(branch, "a1", sid, cycle);
   assert.equal(branch.find((e) => e.id === wait.data.waiting.need)?.message.role, "assistant",
     "the valid wait cites an assistant need row");
   await armAtSessionStart(harness);
@@ -321,6 +332,41 @@ test("B9-18 corrupt WAIT: an intact valid wait stays quiet", async (t) => {
     "an intact wait is not reported as corrupt");
   assert.equal(JSON.stringify(harness.branch.filter((e) => e.customType === "loop-to-done.wait")),
     JSON.stringify([wait]), "the intact wait is unchanged");
+});
+
+test("B9-18 corrupt WAIT: a repaired wait clears dedup and a later corruption warns once", async (t) => {
+  const { sid, cycle } = caseIds();
+  const branch = baseBranch(sid, cycle);
+  const harness = makeHarness(branch, { sid, judge: continueResult });
+  await armAtSessionStart(harness);
+  const timer = pendingTimers(harness.timers)[0];
+  const wait = pushWait(branch, "deadbeef", sid, cycle);
+  harness.waitBefore = JSON.stringify(wait);
+  await fireTimer(harness.timers, timer);
+  assert.equal(timer.fired, true, "the initial timer callback actually fired");
+  assertCorruptHold(t, harness, { expectedCalls: 0, waitBefore: harness.waitBefore });
+  await assertEntryAndCommandHold(t, harness, 0);
+  // Restore a binding reference on the same persisted row: the episode ends.
+  wait.data.waiting.need = "a1";
+  assert.equal(branch.find((e) => e.id === "a1")?.message.role, "assistant");
+  await settledEntry(harness);
+  assert.equal(harness.lastStatus("loop-to-done.result"), WAITING_LABEL,
+    "the repaired wait returns to the ordinary quiet hold");
+  assert.equal(harness.notices.filter((n) => n.message.includes(CORRUPT_TEXT)).length, 1,
+    "repair does not re-send the corrupt notice");
+  assert.equal(harness.calls.length, 0, "repair is not sent to the supervisor");
+  assert.equal(harness.sends.length, 0, "repair sends no continuation");
+  // Corruption after a valid read is a new episode: exactly one fresh warning.
+  wait.data.waiting.need = "deadbeef";
+  await settledEntry(harness);
+  assert.equal(harness.lastStatus("loop-to-done.result"), CORRUPT_LABEL,
+    "the later corruption shows the distinct label again");
+  assert.equal(harness.notices.filter((n) => n.message.includes(CORRUPT_TEXT)).length, 2,
+    "the later episode warns exactly once anew");
+  assert.equal(harness.calls.length, 0, "the later corruption is not judged");
+  assert.equal(harness.sends.length, 0, "the later corruption sends no continuation");
+  assert.equal(harness.branch.filter((e) => e.customType === "loop-to-done.wait").length, 1,
+    "the single original WAIT row is neither duplicated nor cleared");
 });
 
 // ---------------------------------------------------------------------------
@@ -484,6 +530,167 @@ async function fixture(t, answer, judge) {
   return { requests, seen, rpc, prompt, settled, expectLoopStatus, waitFor };
 }
 
+// ---------------------------------------------------------------------------
+// R2: real Pi RPC over an isolated copy of the pinned persisted session.
+// A deliberately missing optional question id keeps the same WAIT row but makes
+// it corrupt. One same-process ctx.reload() must not warn twice. Restoring the
+// original bytes and reading them in a separate process must restore the one
+// bound WAIT without a model or main turn.
+// ---------------------------------------------------------------------------
+const PERSISTED = process.env.B918_ORIGINAL_SESSION
+  || "C:/Users/will/AppData/Local/Temp/ltd-b9-18-postask-pair-20261128-012424-8d0aea1b/positive/work/sessions/opening-trace.jsonl";
+const PERSISTED_SHA = "8b094af565d5436ea2c3243abd87e5ae1e2e5c1530ca7a21c4a2c3955586de9e";
+const PERSISTED_ID = "01a21c95-88e7-712e-aeb4-b9b75c2351f0";
+const PERSISTED_CYCLE = "2e6237b8";
+const PERSISTED_WAIT = "5d70d08e";
+const PERSISTED_NEED = "3f0ea07f";
+const PERSISTED_THROUGH = "1bee0702";
+const CONTROLS_SOURCE = `export default pi => {
+  pi.registerCommand('test-reload', { handler: async (_args, ctx) => { await ctx.reload(); } });
+};
+`;
+const CONTROLS_SHA = "3f4a63ea5c5ca5e48d4c67b490b2a7da4c96dd00295bc08c3fa94ff2a9e7de95";
+
+function corruptPersistedQuestion(text) {
+  const lines = text.split("\n");
+  const index = lines.findLastIndex((line) => line.includes('"loop-to-done.wait"'));
+  assert.ok(index >= 0, "the saved journal has a WAIT row");
+  const entry = JSON.parse(lines[index]);
+  assert.equal(entry.id, PERSISTED_WAIT);
+  assert.equal(entry.data?.sessionId, PERSISTED_ID);
+  assert.equal(entry.data?.cycle, PERSISTED_CYCLE);
+  assert.equal(entry.data?.waiting?.need, PERSISTED_NEED, "the need reference still binds");
+  assert.equal(entry.data?.waiting?.question?.id, PERSISTED_NEED);
+  assert.equal(entry.data?.waiting?.through, PERSISTED_THROUGH);
+  const question = { ...entry.data.waiting.question };
+  entry.data.waiting.question = { ...question, id: "deadbeef" };
+  lines[index] = JSON.stringify(entry);
+  return { text: lines.join("\n"), question };
+}
+
+function readPersistedWait(path) {
+  const entries = readFileSync(path, "utf8").split("\n").filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line));
+  const header = entries.find((entry) => entry.type === "session");
+  const waits = entries.filter((entry) => entry.type === "custom" && entry.customType === "loop-to-done.wait");
+  const last = waits.at(-1);
+  const waiting = last?.data?.waiting;
+  return { rows: entries.length, sessionId: header?.id ?? null, waits: waits.length,
+    wait: waiting ? { entryId: last.id, goal: waiting.goal, need: waiting.need,
+      question: waiting.question ? { id: waiting.question.id, quote: waiting.question.quote } : null,
+      through: waiting.through, humanReply: last.data?.humanReply ?? null } : null };
+}
+
+async function startPersistedMock() {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    let body = {};
+    try { body = JSON.parse(Buffer.concat(chunks)); } catch { body = {}; }
+    seen.push({ model: body.model ?? null, messages: body.messages?.length ?? 0 });
+    const reply = body.model === "gpt-6.2-sol" ? JSON.stringify({ action: "pause" }) : "已记录。";
+    if (res.destroyed) return;
+    const chunk = { id: "mock", object: "chat.completion.chunk", created: 1, model: "mock" };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: reply }, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, port: server.address().port, seen };
+}
+
+async function writeSessionAgent(root, port) {
+  await mkdir(join(root, "sessions"), { recursive: true });
+  await writeFile(join(root, "models.json"), JSON.stringify({ providers: {
+    loopmock: { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "test", models: [{ id: "mock" }] },
+    cpa: { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "test", models: [{ id: "gpt-6.2-sol", reasoning: true }] },
+  } }));
+  await writeFile(join(root, "settings.json"), JSON.stringify({ retry: { maxRetries: 1, baseDelayMs: 10 }, telemetry: false }));
+}
+
+async function startPersistedPi(root, sessionPath, controlsPath) {
+  const args = ["--mode", "rpc", "--offline", "--no-extensions", "--no-skills", "--no-prompt-templates",
+    "--no-context-files", "--no-mcp", "--no-tools", "--provider", "loopmock", "--model", "mock",
+    "--extension", extension, "--extension", controlsPath, "--session", sessionPath];
+  const env = childEnv({ PI_CODING_AGENT_DIR: root, PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
+    PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", NO_PROXY: "127.0.0.1,localhost",
+    no_proxy: "127.0.0.1,localhost", CI: "1" });
+  const child = spawn(command, [...launcherArgs, ...args], { cwd: root, env, windowsHide: true,
+    shell: false, stdio: ["pipe", "pipe", "pipe"] });
+  const closed = new Promise((resolveClosed) => child.once("close", (code, signal) => resolveClosed({ code, signal })));
+  const running = () => child.pid && child.exitCode === null && child.signalCode === null;
+  const events = [];
+  const stdoutTail = [];
+  let stderr = "";
+  let childError;
+  let stdinError;
+  child.on("error", (error) => { childError = error; });
+  child.stdin.on("error", (error) => { stdinError = error; });
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    stdoutTail.push(line);
+    if (stdoutTail.length > 8) stdoutTail.shift();
+    if (line.startsWith("{")) { try { events.push(JSON.parse(line)); } catch { } }
+  });
+  function diagnostics({ code = child.exitCode, signal = child.signalCode } = {}) {
+    return `Pi PID=${child.pid} exit=${code}, signal=${signal}\n${childError ?? stdinError ?? ""}\n${stderr}\n${stdoutTail.join("\n")}`;
+  }
+  async function waitFor(predicate, label) {
+    for (let end = Date.now() + 10_000; Date.now() < end; await delay(10)) {
+      const result = predicate();
+      if (result) return result;
+      if (!running() || childError || stdinError) break;
+    }
+    assert.fail(`No ${label}\n${diagnostics()}`);
+  }
+  let nextId = 0;
+  async function rpc(type, rpcArgs = {}) {
+    const id = String(++nextId);
+    child.stdin.write(`${JSON.stringify({ id, type, ...rpcArgs })}\n`);
+    const result = await waitFor(() => events.find((event) => event.type === "response" && event.id === id), `${type} response`);
+    assert.equal(result.success, true, JSON.stringify(result));
+    return result.data;
+  }
+  const names = (await rpc("get_commands")).commands.map((entry) => entry.name);
+  assert.ok(names.includes("loop-to-done") && names.includes("test-reload"),
+    "the product and control commands are registered");
+  let done = false;
+  async function close() {
+    if (done) return;
+    done = true;
+    child.stdin.end();
+    const timeout = () => delay(3_000, null, { ref: false });
+    let exit = await Promise.race([closed, timeout()]);
+    if (exit === null) {
+      let killError;
+      try {
+        if (running()) {
+          if (windows) execFileSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
+            cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 3_000, encoding: "utf8",
+          });
+          else if (!child.kill()) throw Error("Pi kill returned false");
+        }
+      } catch (error) { killError = error; }
+      exit = await Promise.race([closed, timeout()]);
+      if (exit === null || killError) {
+        throw new Error(`Pi missed its orderly shutdown deadline\n${diagnostics(exit ?? undefined)}`, { cause: killError });
+      }
+    }
+    assert.deepEqual(exit, { code: 0, signal: null }, diagnostics(exit));
+    assert.ifError(childError);
+    assert.ifError(stdinError);
+  }
+  return { child, events, rpc, waitFor, close };
+}
+
+const corruptNoticeCount = (pi) => pi.events.filter((event) => event.type === "extension_ui_request"
+  && event.method === "notify" && typeof event.message === "string" && event.message.includes(CORRUPT_TEXT)).length;
+const lastResultStatus = (pi) => pi.events.findLast((event) => event.type === "extension_ui_request"
+  && event.method === "setStatus" && event.statusKey === "loop-to-done.result")?.statusText;
+
 const judgeCount = (pi) => pi.seen.filter((request) => request.model === "gpt-6.2-sol").length;
 
 test("B9-18 corrupt WAIT: no persisted wait still continues normally", async (t) => {
@@ -503,4 +710,88 @@ test("B9-18 corrupt WAIT: no persisted wait still continues normally", async (t)
   assert.deepEqual(pi.requests, [GOAL, "请继续推进。"], "true absence still continues once");
   assert.ok(judgeCount(pi) >= 1, "true absence reaches an ordinary judgement");
   pi.expectLoopStatus(undefined, "loop-to-done.result");
+});
+
+test("B9-18 corrupt WAIT: a persisted question corruption warns once across reload and repairs from disk", async (t) => {
+  assert.equal(sha256(PERSISTED), PERSISTED_SHA, "the saved journal is the pinned original");
+  const original = readFileSync(PERSISTED);
+  const originalText = original.toString("utf8");
+  const originalRows = originalText.split("\n").filter((line) => line.length > 0).length;
+  const { text: corruptText, question } = corruptPersistedQuestion(originalText);
+  const root = await mkdtemp(join(tmpdir(), "b918-persisted-"));
+  const sessionPath = join(root, "opening-trace.jsonl");
+  const controlsPath = join(root, "test-session-controls.ts");
+  const mock = await startPersistedMock();
+  let active;
+  t.after(async () => {
+    const failures = [];
+    if (active) { try { await active.close(); } catch (error) { failures.push(error); } active = undefined; }
+    try {
+      const serverClosed = once(mock.server, "close");
+      mock.server.close();
+      if (!await Promise.race([serverClosed.then(() => true), delay(3_000, false, { ref: false })])) {
+        mock.server.closeAllConnections();
+        await serverClosed;
+      }
+    } catch (error) { failures.push(error); }
+    try { await rm(root, { recursive: true, force: true, maxRetries: 5 }); } catch (error) { failures.push(error); }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length) throw new AggregateError(failures, "persisted-session cleanup failed", { cause: failures[0] });
+  });
+  await writeFile(controlsPath, CONTROLS_SOURCE);
+  assert.equal(sha256(controlsPath), CONTROLS_SHA, "the control extension is the sealed template");
+  await writeFile(sessionPath, corruptText);
+  const corruptSha = sha256(sessionPath);
+  await writeSessionAgent(root, mock.port);
+
+  active = await startPersistedPi(root, sessionPath, controlsPath);
+  await active.waitFor(() => corruptNoticeCount(active) >= 1, "the corrupt-load notice");
+  assert.equal(lastResultStatus(active), CORRUPT_LABEL, "the corrupt load shows the distinct label");
+  assert.equal(corruptNoticeCount(active), 1, "the corrupt episode warns once on load");
+  assert.equal(sha256(sessionPath), corruptSha, "loading the corrupt copy appends nothing");
+  const marker = active.events.length;
+  await active.rpc("prompt", { message: "/test-reload" });
+  await active.waitFor(() => active.events.slice(marker).some((event) => event.type === "extension_ui_request"
+    && event.method === "setStatus" && event.statusKey === "loop-to-done.result" && event.statusText === CORRUPT_LABEL),
+    "the post-reload corrupt label");
+  await delay(100);
+  assert.equal(corruptNoticeCount(active), 1,
+    "the same persisted corrupt episode does not warn again after same-process ctx.reload()");
+  assert.equal(sha256(sessionPath), corruptSha, "the same-process reload appends nothing");
+  const corruptView = readPersistedWait(sessionPath);
+  assert.equal(corruptView.rows, originalRows);
+  assert.equal(corruptView.sessionId, PERSISTED_ID, "the copied session lineage is preserved");
+  assert.equal(corruptView.waits, 1, "the original WAIT row is still the only one");
+  assert.equal(corruptView.wait.question.id, "deadbeef", "the optional question reference is the corrupt span");
+  assert.equal(corruptView.wait.need, PERSISTED_NEED, "the need reference still binds");
+  assert.equal(corruptView.wait.through, PERSISTED_THROUGH, "the through row is unchanged");
+  assert.equal(corruptView.wait.humanReply, null, "no human reply was recorded");
+  assert.equal(mock.seen.length, 0, "the corrupt reload made no model request");
+  await active.close();
+  active = undefined;
+
+  // Repair only the isolated copy: restore the original bytes and re-read them
+  // from disk in a separate process. This is not claimed as a same-process reload.
+  await writeFile(sessionPath, original);
+  assert.equal(sha256(sessionPath), PERSISTED_SHA, "the repaired copy is byte-for-byte the original");
+  active = await startPersistedPi(root, sessionPath, controlsPath);
+  await active.waitFor(() => lastResultStatus(active) === WAITING_LABEL, "the repaired quiet wait");
+  await delay(100);
+  assert.equal(corruptNoticeCount(active), 0, "a valid bound wait is not reported as corrupt");
+  assert.equal(sha256(sessionPath), PERSISTED_SHA, "the separate-process readback adds no row");
+  const validView = readPersistedWait(sessionPath);
+  assert.equal(validView.rows, originalRows);
+  assert.equal(validView.sessionId, PERSISTED_ID, "the repaired readback keeps the lineage");
+  assert.equal(validView.waits, 1, "the repaired readback keeps exactly one WAIT");
+  assert.equal(validView.wait.entryId, PERSISTED_WAIT);
+  assert.equal(validView.wait.goal, "bc0dd4df");
+  assert.equal(validView.wait.need, PERSISTED_NEED);
+  assert.equal(validView.wait.question.id, PERSISTED_NEED);
+  assert.equal(validView.wait.question.quote, question.quote, "the original question quote is restored");
+  assert.equal(validView.wait.through, PERSISTED_THROUGH);
+  assert.equal(validView.wait.humanReply, null, "no end-user approval was sent or recorded");
+  assert.equal(mock.seen.length, 0, "the repaired readback made no model request");
+  await active.close();
+  active = undefined;
+  assert.equal(sha256(PERSISTED), PERSISTED_SHA, "the original journal was never written");
 });
