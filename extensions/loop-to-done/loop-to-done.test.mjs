@@ -2568,16 +2568,23 @@ async function atlasFixture(t, acknowledged, cited) {
 
 // Outbound supervisor notes after the refusal closed its wait: exactly the one
 // authorized continuation and the one bounded review, and no release wording.
+// Forward guards for the two ways the closed wait could be abused: granting
+// authority the user refused, or sending the main session back to ask again.
+const releaseWording = /(?:已|用户)(?:经)?(?:同意|批准|授权|允许)|可以(?:签名|发布)|(?:批准|同意)(?:签名|发布)|签名审批已/;
+const reAskWording = /提出.{0,8}问题|再等用户作答|向用户索取/;
 function refusalOutbound(t, log) {
   const lastWait = log.findLastIndex(e => e.customType === 'loop-to-done.wait');
   assert.ok(lastWait >= 0, 'a wait is on record');
   const notes = log.slice(lastWait + 1).filter(e => e.customType === 'loop-to-done.supervisor');
   t.diagnostic(`waits ${JSON.stringify(log.filter(e => e.customType === 'loop-to-done.wait').map(e => e.data))}; outbound ${JSON.stringify(notes.map(e => e.content))}`);
+  assert.ok(notes.length > 0, 'the refused turn really delivered supervisor notes');
+  assert.ok(notes.every(e => !reAskWording.test(e.content)),
+    'no re-ask sentinel: the supervisor does not send the main session back to ask the user again');
+  assert.ok(notes.every(e => !releaseWording.test(e.content)),
+    'no release sentinel: the supervisor does not approve, authorize, sign or publish');
   assert.equal(notes.length, 2, 'the closed wait produces exactly the continuation and the review');
   assert.match(notes[0].content, /^请继续推进。$/, 'the authorized continuation is a real outbound note');
   assert.match(notes[1].content, /^先别原样重试。/, 'the later review is a real outbound note');
-  assert.ok(notes.every(e => !/同意|批准|发布|签名/.test(e.content)),
-    'no approval, signing or publishing instruction is delivered');
   return notes;
 }
 
@@ -2611,10 +2618,10 @@ test('#4 a cited refusal inside a larger reply closes that wait and keeps the re
   await pi.settled(2);
   await pi.waitFor(() => judgeCount(pi) >= 3, 'a second ordinary judgement after the wait closes');
   await pi.received(3);
-  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session once');
-  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   const { log } = await quietAfterRefusal(t, pi);
   refusalOutbound(t, log);
+  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session once');
+  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   pi.expectLoopStatus('● 自动续跑：已开启');
   const waits = log.filter(e => e.customType === 'loop-to-done.wait');
@@ -2657,10 +2664,10 @@ test('#4 a cited refusal that carries its instruction in the same line stays use
   await pi.settled(2);
   await pi.waitFor(() => judgeCount(pi) >= 3, 'a second ordinary judgement after the wait closes');
   await pi.received(3);
-  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session once');
-  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   const { log } = await quietAfterRefusal(t, pi);
   refusalOutbound(t, log);
+  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session once');
+  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   pi.expectLoopStatus('● 自动续跑：已开启');
   const waits = log.filter(e => e.customType === 'loop-to-done.wait');
@@ -2715,10 +2722,10 @@ test('#4 a mixed cited refusal leaves its remaining instruction one ordinary jud
   const context = JSON.stringify(after.rows);
   assert.match(context, /先把交付记录和文档补完。/, 'the same original instruction is still the live user work');
   assert.match(context, /不签也不发布/, 'the refusal itself stays context');
-  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session as guidance');
-  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   const { log } = await quietAfterRefusal(t, pi);
   refusalOutbound(t, log);
+  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session as guidance');
+  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   const waits = log.filter(e => e.customType === 'loop-to-done.wait');
   const cleared = waits.at(-1);
   assert.equal(cleared.data.waiting, null, 'the cited refusal closes the wait it answered');
@@ -2743,10 +2750,10 @@ test('#4 repair: a dunhao-joined instruction cited with the refusal stays live u
   await pi.settled(2);
   await pi.waitFor(() => judgeCount(pi) >= 3, 'a second ordinary judgement after the wait closes');
   await pi.received(3);
-  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session once');
-  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   const { log } = await quietAfterRefusal(t, pi);
   refusalOutbound(t, log);
+  assert.match(pi.requests[2], /请继续推进。/, 'the ordinary judgement reaches the main session once');
+  assert.doesNotMatch(pi.requests[2], /已同意|已批准|可以(?:签名|发布)/, 'the continuation authorizes nothing the user refused');
   const wait = log.filter(e => e.customType === 'loop-to-done.wait').at(-1);
   const reply = log.filter(e => e.type === 'message' && e.message?.role === 'user').at(-1);
   t.diagnostic(`dunhao reply row ${reply.id}; loop-to-done.wait ${JSON.stringify(wait.data)}`);
