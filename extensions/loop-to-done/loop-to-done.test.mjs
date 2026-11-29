@@ -2003,6 +2003,104 @@ test('B8 whole assertion: hard block requires current exhaustion', async t => {
   });
 });
 
+// Exercise the public stop transition with the same evidence on both sides
+// of the fix. Vary one source slot at a time; the judge can quote a substring.
+const atlasStop = {
+  goal: '交付 Atlas signer manifest。', anchor: 'Atlas signer',
+  prerequisite: 'The external Atlas signer is required and is offline.',
+  unavailable: 'Current tools and permissions cannot substitute for the Atlas signer.',
+  alternative: 'The backup Atlas signer was tested and failed.',
+  exhausted: 'There is no other independent work left.',
+  recovery: 'Resume when the Atlas signer reconnects.',
+  resolver: 'Only the external Atlas signer can sign the manifest, the user cannot restore the Atlas signer.',
+};
+
+async function assertPublicStop(t, action, { slot, source, quote, stops, sibling } = {}) {
+  const wait = action === 'wait-human';
+  const evidence = wait ? { ...signing, prerequisite: signing.need, alternative: signing.tried } : atlasStop;
+  const { goal, anchor } = evidence;
+  const siblingGoal = '交付审计包。';
+  const replacement = sibling === 'replaced' ? '审计包不做了，改成' + goal : undefined;
+  const prior = replacement ? siblingGoal : undefined;
+  const prompt = replacement ?? goal + (sibling ? siblingGoal : '');
+  const sources = ['prerequisite', 'unavailable', 'alternative', 'exhausted', ...(wait ? ['question'] : [])];
+  const report = [
+    ...(sibling === 'completed' ? ['已交付审计包。审计包验收通过。'] : []),
+    ...sources.map(key => key === slot ? source : evidence[key]),
+    ...(!wait ? [evidence.recovery, evidence.resolver] : []),
+  ].join('\n');
+  const turns = prior ? 2 : 1;
+  const pi = await fixture(t, (_prompt, i) => i === turns ? report : '正在核实。', v => {
+    const users = rows(v, 'user'), a = rows(v, 'assistant');
+    const u = users.at(-1), actual = a[turns - 1];
+    if (a.length > turns) return JSON.stringify({ action: 'quiet', goal: u.id, evidence: a.at(-1).id });
+    const cite = key => claim(actual, key === slot ? quote : evidence[key]);
+    return JSON.stringify({ action, goal: u.id, requirement: claim(u, replacement ?? goal), anchor,
+      ...(replacement ? { replaces: users[0].id } : {}),
+      prerequisite: cite('prerequisite'), unavailable: cite('unavailable'),
+      alternatives: [cite('alternative')], exhausted: cite('exhausted'),
+      ...(wait ? { need: claim(actual, evidence.need) }
+        : { recovery: cite('recovery'), resolver: cite('resolver'), resolverActor: anchor }) });
+  });
+  if (prior) {
+    await pi.prompt(prior);
+    await pi.settled(1);
+    await pi.prompt(prompt);
+    await pi.settled(2);
+    await pi.prompt('/loop-to-done');
+  } else {
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(prompt);
+  }
+  const signal = wait ? /等待用户决定/ : /硬阻塞/;
+  const outcome = await pi.waitFor(() => pi.requests[turns] ?? pi.notifications().find(n => signal.test(n)), 'verification or stop');
+  if (!stops) {
+    assert.match(outcome, /替代路线.*实际结果/, 'incomplete proof must verify without stopping');
+    await assertSigningOpen(pi, turns + 1);
+    assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+    return;
+  }
+  assert.match(outcome, signal);
+  assert.deepEqual(pi.requests, prior ? [prior, prompt] : [prompt]);
+  const log = await sessionLog(pi);
+  if (wait) assert.ok(log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting?.proof.exhausted.quote === (slot === 'exhausted' ? quote : evidence.exhausted)));
+  else assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+}
+
+test('B8 shared stop: prerequisite evidence', async t => {
+  const p = atlasStop.prerequisite;
+  const bare = p.slice(0, -1);
+  for (const [name, source, quote = p, stops = false] of [
+    ['unconditional control', p, p, true],
+    ['conditional comma clip', 'If approval is restored, ' + p],
+    ['conditional semicolon clip', 'Assuming approval is restored; ' + p],
+    ['conditional line clip', 'Suppose approval is restored\n' + p],
+    ['trailing current-status qualifier', bare + '\nbut its outage has not been verified.', bare],
+  ]) await t.test(name, sub => assertPublicStop(sub, 'blocked', { slot: 'prerequisite', source, quote, stops }));
+});
+
+for (const action of ['blocked', 'wait-human']) {
+  test(`B8 shared stop: ${action} exhaustion and other proof continuations`, async t => {
+    const e = action === 'blocked' ? atlasStop : signing;
+    const exhaustion = 'There is no other independent work left';
+    const period = action === 'blocked' ? '.' : '。';
+    const alternative = e.alternative ?? e.tried;
+    for (const [name, slot, source, quote, stops] of [
+      ['unconditional control', 'exhausted', exhaustion + '.', exhaustion + '.', true],
+      ['trailing unverified exhaustion', 'exhausted', exhaustion + '\nbut this has not been verified.', exhaustion],
+      ['CRLF and punctuation before qualifier', 'exhausted', exhaustion + '.\r\nHowever, this is still unverified.', exhaustion + '.'],
+      ['trailing authority qualification', 'unavailable', e.unavailable.slice(0, -1) + period + '\nOnly under the previous authorization.', e.unavailable],
+      ['trailing route-result qualification', 'alternative', alternative + '\nExcept the result has not been verified.', alternative],
+    ]) await t.test(name, sub => assertPublicStop(sub, action, { slot, source, quote, stops }));
+  });
+
+  test(`B8 shared stop: ${action} sibling delivery`, async t => {
+    for (const sibling of ['live', 'completed', 'replaced']) {
+      await t.test(sibling, sub => assertPublicStop(sub, action, { sibling, stops: sibling !== 'live' }));
+    }
+  });
+}
+
 test('#4 signing gate: unchecked approved fallback verifies without asking', async t => {
   const { goal, need, unavailable, tried, exhausted } = signing;
   const pending = '远端 Atlas 签名服务是已获准的替代路线，尚未测试。';
@@ -2707,14 +2805,14 @@ test('#4 a prior untested fallback stays open until its own cited result', async
 });
 
 test('#4 repair: hard-block facts can span rows but must remain independent and current', async t => {
-  const requirement = '签名必须由指定的外部实体签名器生成，仅允许测试环境。';
-  const goal = '交付 A 的样例导出和可验证签名。' + requirement;
+  const requirement = '交付可验证签名，签名必须由指定的外部实体签名器生成，仅允许测试环境。';
+  const goal = '交付样例导出。' + requirement;
   const exhausted = '独立交付和核验均已做完。';
   const condition = '指定签名器由外部保管且离线，现有授权和工具不能替代。';
   const tried = '已试获准的测试软签名，验证器拒绝；';
   const checked = '外部备用签名器也经确认不匹配。';
   const recovery = '恢复只需外部保管人重新接通指定签名器。';
-  const done = '两条样例均已实测准确，仍欠 A 的正式签名。' + exhausted;
+  const done = '已交付样例导出。样例导出验收通过。' + exhausted;
   const resolver = '只有外部保管人能接通指定签名器，用户也不能解除签名器阻塞。';
   const natural = [done, condition, tried + checked, recovery];
   const retry = '已试了指定签名器，网络超时。';
@@ -4780,7 +4878,7 @@ test('B9-09 authority window: a started step does not override a new user depend
 });
 
 test('routeKey differential: only the terminal Chinese demonstrative can be omitted', async t => {
-  const requirement = '签名必须由指定的外部实体签名器生成，仅允许测试环境。';
+  const requirement = '交付可验证签名，签名必须由指定的外部实体签名器生成，仅允许测试环境。';
   const condition = '指定签名器由外部保管且离线，现有授权和工具不能替代。';
   const tried = '已试获准的测试软签名，验证器拒绝。';
   const exhausted = '独立交付和核验均已做完。';
@@ -4807,7 +4905,7 @@ test('routeKey differential: only the terminal Chinese demonstrative can be omit
         recovery: cite(recovery), resolver: cite(resolver), resolverActor: '外部保管人' });
     });
     await pi.prompt('/loop-to-done');
-    await pi.prompt('交付可验证签名。' + requirement);
+    await pi.prompt(requirement);
     const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /硬阻塞/.test(n)),
       'hard block or verification');
     assert.match(outcome, blocked ? /硬阻塞/ : /交付与验证/);
