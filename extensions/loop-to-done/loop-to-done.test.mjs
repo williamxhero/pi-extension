@@ -967,11 +967,19 @@ test('B8 route grants distinguish direct prose from Markdown samples', async t =
     ['direct grant', grant, true],
     ['direct grant after a quoted sample', `> If a draft needs review, do not print it.\n\n${grant}`, true],
     ['direct grant after an indented sample', `    撤回旧样张的打印请求。\n\n${grant}`, true],
+    ['direct grant after a bounded HTML comment', `<!--\r\n旧样张 🐾 如果缺页，请重印。\r\n-->\r\n\r\n${grant}`, true],
+    ['direct grant after a bounded HTML quote', `<blockquote>\n撤回旧样张的打印请求。\n</blockquote>\n\n${grant}`, true],
     ['same-row actual qualifier', '授权只调整 Atlas 的字段定义，但需要另行批准。', false],
     ['actual condition in a following paragraph', `${grant}\n\n如果另获批准才生效。`, false],
     ['actual revocation in a following paragraph', `${grant}\n\n撤回 Atlas 字段定义的调整授权。`, false],
+    ['actual revocation after a bounded HTML comment and direct grant', `<!-- 如果样张缺页，请重印。 -->\n\n${grant}\n\n撤回 Atlas 字段定义的调整授权。`, false],
     ['grant only in a block quote', `> ${grant}`, false],
     ['grant only in an indented sample', `    ${grant}`, false],
+    ['grant only in an HTML comment', `<!--\n${grant}\n-->`, false],
+    ['grant only in an HTML quote', `<blockquote>\n${grant}\n</blockquote>`, false],
+    ['unclosed HTML quote does not supply a direct grant', `<blockquote>\n撤回旧样张的打印请求。\n\n${grant}`, false],
+    ['unclosed HTML comment does not hide a possible veto', `${grant}\n\n<!--\n撤回 Atlas 字段定义的调整授权。`, false],
+    ['ambiguous nested HTML quote does not hide a possible veto', `${grant}\n\n<blockquote>\n<blockquote>\n撤回 Atlas 字段定义的调整授权。\n</blockquote>`, false],
   ]) await t.test(name, async t => {
     const held = Promise.withResolvers();
     const pi = await fixture(t, () => report, async v => {

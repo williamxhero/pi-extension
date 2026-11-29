@@ -888,11 +888,28 @@ function maskSourceRanges(text: string, ranges: SourceRange[]): string {
   return visible.join("") + text.slice(end);
 }
 
-function* directPermissionSpans(text: string, boundedNonProse?: SourceRange[]) {
+// A reportLiteral match can run to EOF or stop at an inner closer. For a
+// route veto, only trust standalone comments and simple HTML quote blocks.
+const boundedRouteComment = /^<!--(?!-?>)(?:(?!<!--|--!?>)[\s\S])*-->$/;
+const boundedRouteQuote = /^<(blockquote|pre|code)(?:[ \t]+[\w:.-]+(?:[ \t]*=[ \t]*(?:"[^"<>\r\n]*"|'[^'<>\r\n]*'|[^\s"'`=<>]+))?)*[ \t]*(?<!\/)>(?:(?!<[\/!?a-z])[\s\S])*<\/\1\s*>$/i;
+type RouteVetoExclusions = { markdown: SourceRange[]; html: SourceRange[] };
+
+function* directPermissionSpans(text: string, vetoExclusions?: RouteVetoExclusions) {
   const permissionOpaque: SourceRange[] = [];
-  const spans = actualSpans(text, "proof", undefined, { permissionOpaque, boundedNonProse });
+  const spans = actualSpans(text, "proof", undefined, { permissionOpaque, boundedNonProse: vetoExclusions?.markdown });
   // Keep offsets and newlines so open prose quotations still exclude later prose.
   const literals = [...maskSourceRanges(text, permissionOpaque).matchAll(reportLiteral)];
+  if (vetoExclusions) {
+    for (const { 0: literal, index: start } of literals) {
+      const end = start + literal.length;
+      const before = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
+      const nextLine = text.indexOf("\n", end);
+      const after = text.slice(end, nextLine === -1 ? text.length : nextLine);
+      if (!/^ {0,3}$/.test(before) || !/^[ \t\r]*$/.test(after)) continue;
+      const raw = text.slice(start, end);
+      if (boundedRouteComment.test(raw) || boundedRouteQuote.test(raw)) vetoExclusions.html.push({ start, end });
+    }
+  }
   for (const span of spans) {
     if (literals.some(literal => literal.index <= span.start && span.start < literal.index + literal[0].length)) continue;
     if (permissionFraming(span.quote)) return;
@@ -1025,11 +1042,10 @@ const detourGrant = /^(?:(?:(?:请|我|本次|这次)\s*)?(?:(?:已)?授权|允�
 const grantQualifier = /但(?:是)?|前提|撤回|收回|取消|不再|不允许|不得|不要|别改|[?？]|\b(?:but|provided|pending|revoke|withdraw|no longer|not)\b/i;
 function detourGrants(r: Row) {
   if (!completeRouteSource(r)) return [];
-  const boundedNonProse: SourceRange[] = [];
-  const direct = new Set([...directPermissionSpans(r.text, boundedNonProse)].map(span => span.quote));
-  // Only proven Markdown exclusions are irrelevant to qualifiers. Keep
-  // surrounding conditions and revocations, and any ambiguous continuation.
-  const prose = maskSourceRanges(r.text, boundedNonProse);
+  const vetoExclusions: RouteVetoExclusions = { markdown: [], html: [] };
+  const direct = new Set([...directPermissionSpans(r.text, vetoExclusions)].map(span => span.quote));
+  // The two sets can overlap; mask each in source order without changing offsets.
+  const prose = maskSourceRanges(maskSourceRanges(r.text, vetoExclusions.markdown), vetoExclusions.html);
   if (grantQualifier.test(prose) || stopCondition.test(prose)) return [];
   return clauses(r.text).filter(quote => detourGrant.test(quote) && direct.has(quote));
 }
