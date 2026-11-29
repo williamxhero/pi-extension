@@ -613,6 +613,10 @@ function inlineActualSuffix(text: string) {
 }
 const exampleTitle = /^(?:examples?\b|sample (?:reports?|formats?|outputs?)\b|示例|例子|举例)/i;
 const nonOperativeUserFraming = /^(?:for example\b|e\.g\.|(?:sample|mock) (?:grants?|permissions?|authori[sz]ations?)\b|(?:quoted|copied|pasted) (?:text|excerpt|transcript)\b|(?:if|suppose|assuming|imagine|hypothetically)\b|例如|比如|引用|摘录|假如|如果|若|设想|假设)/i;
+// Permission framing is not a statement of the requested action. Recognize
+// introductions to supplied material, not arbitrary mentions of a sample.
+const permissionPayloadIntro = /^(?:(?:here (?:is|are)|(?:this|the following) (?:is|are))\s+(?:(?:an?|the|some)\s+)?(?:examples?|samples?|mock|demonstrations?|(?:quoted|copied|pasted) (?:text|wording|excerpt|transcript))\b|(?:quoted|copied|pasted) wording\b|(?:以下|下面|下文|这里|这段|这)(?:内容|文字|文本)?\s*(?:是|为|仅供|只供)\s*(?:一[段则份个条版]\s*)?(?:示例|示范|演示|范例|样例|例子|引用|摘录|转述|粘贴|复制))/i;
+const permissionFraming = (s: string) => nonOperativeUserFraming.test(s) || exampleTitle.test(s) || permissionPayloadIntro.test(s);
 const predictionLabel = (s: string) => /[:：]/.test(s) && expectedTitle.test(s.split(/[:：]/, 1)[0].replace(/^#{1,6}\s+/, ""));
 function observed(quote: string) {
   return !questioned(quote) && !prospective.test(quote) && !notRun.test(quote)
@@ -620,8 +624,9 @@ function observed(quote: string) {
 }
 
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
-  options?: { allowActualLabelAfterFence?: boolean; userPermission?: boolean; wholeAssertion?: boolean }): ReportSpan[] {
+  options?: { allowActualLabelAfterFence?: boolean; permissionOpaque?: SourceRange[]; wholeAssertion?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
+  const permissionOpaque = options?.permissionOpaque;
   const statements = (s: string, start: number) => proofSpans(s, false, start, options?.wholeAssertion);
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
@@ -634,8 +639,10 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
   let ambiguousContinuation = false;
   for (const { 0: raw, index: offset } of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
     const line = raw.replace(/\r?\n$/, "");
+    const lineRange = { start: offset, end: offset + line.length };
     const quoteLine = /^ {0,3}> ?(.*)$/s.exec(line)?.[1];
     if (fence) {
+      permissionOpaque?.push(lineRange);
       const inside = fence.quoted ? quoteLine : line;
       if (inside === undefined) break; // Unverified quoted closer; proof scan only.
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
@@ -650,14 +657,13 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const trimmed = line.trim();
     const indent = /^ */.exec(line)![0].length;
     const atBlockIndent = /^ {0,3}\S/.test(line);
-    const lineRange = { start: offset, end: offset + line.length };
     // At a block boundary outside a list, four columns start literal code
     // (a leading tab advances to at least column four). Its labels and fence
     // markers are data. Own only this line; a dedent is scanned normally.
     const outerIndentedLine = !list && !afterQuote && !uncertainFence && /^(?: {4}| {0,3}\t)/.test(line);
     const continuesParagraph = outerIndentedLine && paragraph;
     if (!continuesParagraph) ambiguousContinuation = false;
-    if (outerIndentedLine && (!continuesParagraph || options?.userPermission)) {
+    if (outerIndentedLine && (!continuesParagraph || permissionOpaque)) {
       structure?.nonActual.push(lineRange);
       if (example) example.next = undefined;
       continue;
@@ -680,6 +686,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // For proof, retain only the simple quote/fence form; don't infer closure
     // of a nested container or resume proof after an uncertain delimiter.
     if (opening && !uncertainFence && (!quoted || mode === "proof")) {
+      permissionOpaque?.push(lineRange);
       const simpleQuotedFence = quoted && quoteLine !== undefined && /^ {0,3}[`~]/.test(quoteLine);
       if (list || (prefix && !simpleQuotedFence) || !atBlockIndent || (opening[1][0] === "`" && opening[2].includes("`"))) {
         if (mode === "proof") break;
@@ -732,8 +739,8 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const actual = (section || possibleHeading) && actualTitle.test(title);
     // A user can introduce an example or hypothetical without a Markdown label.
     // Without a proven boundary, later sentences belong to that framing too.
-    const exampleMarker = ((atx || label || options?.userPermission) && exampleTitle.test(title))
-      || (options?.userPermission && nonOperativeUserFraming.test(content));
+    const exampleMarker = ((atx || label) && exampleTitle.test(title))
+      || (permissionOpaque !== undefined && permissionFraming(content));
     const nonActualMarker = ((atx || label) && expectedTitle.test(title)) || exampleMarker;
     if (continuesParagraph && nonActualMarker) ambiguousContinuation = true;
     // Only a label on the tracked item's own marker can own its indented
@@ -769,7 +776,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // An indented marker can interrupt example/fence adjacency without making
     // the attached prose citable. Keep it visible to the contradiction scan.
     if (ambiguousContinuation && mode === "proof") continue;
-    if (exampleMarker && (section || options?.userPermission)) {
+    if (exampleMarker && (section || permissionOpaque)) {
       example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
     }
@@ -832,10 +839,21 @@ const reportLiteral = /<!--[\s\S]*?(?:-->|$)|<(blockquote|pre|code)\b[^>]*>[\s\S
 // user prose, not to a literal quoted across a sentence or line boundary.
 export function hasDirectPermissionCitation(text: string, quote: string): boolean {
   if (!clauses(text).includes(quote)) return false;
-  const literals = [...text.matchAll(reportLiteral)];
-  for (const span of actualSpans(text, "proof", undefined, { userPermission: true })) {
+  const permissionOpaque: SourceRange[] = [];
+  const spans = actualSpans(text, "proof", undefined, { permissionOpaque });
+  // Block-level code owns its delimiters and body. Keep offsets and newlines
+  // so an actual unclosed prose quotation still excludes subsequent prose.
+  let end = 0;
+  const visible: string[] = [];
+  for (const block of permissionOpaque) {
+    visible.push(text.slice(end, block.start), " ".repeat(block.end - block.start));
+    end = block.end;
+  }
+  visible.push(text.slice(end));
+  const literals = [...visible.join("").matchAll(reportLiteral)];
+  for (const span of spans) {
     if (literals.some(literal => literal.index <= span.start && span.start < literal.index + literal[0].length)) continue;
-    if (nonOperativeUserFraming.test(span.quote) || exampleTitle.test(span.quote)) return false;
+    if (permissionFraming(span.quote)) return false;
     if (span.quote === quote) return true;
   }
   return false;

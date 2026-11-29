@@ -3847,6 +3847,46 @@ test('#4 B8 binds permission evidence to the exact action and affected object', 
   });
 });
 
+for (const [name, separator, restriction, { suffix = '', denied = !!restriction } = {}] of [
+  ['direct grant after a closed tilde block', '\n\n~~~text\nUnmatched " in the sample.\n~~~\n\n', ''],
+  ['direct grant after a closed backtick block', '\n\n```text\nUnmatched 「 in the sample.\n````\n\n', ''],
+  ['direct grant after a closed block quote', '\n\n> Sample reference only.\n\n', ''],
+  ['plain direct grant', '', ''],
+  ['ambiguous unclosed sample block is not a grant', '\n\n~~~text\nSample wording.\n', '', { denied: true }],
+  ['quoted wording is not a grant', '\n\n“Sample wording.\n', '', { suffix: '\n”', denied: true }],
+  ['example section is not a grant', '\n\n## Example\n\n', '', { denied: true }],
+  ['explicit revocation wins over an exact grant', '', '撤回授权：归档样张 X。'],
+]) test(`B8 permission source: ${name}`, async t => {
+  const subject = '归档样张 X';
+  const goal = `请${subject}。`;
+  const grant = `已授权${subject}。`;
+  const operation = `当前待办是${subject}。`;
+  const impact = permissionFact(subject, '实际影响仅在项目内。');
+  const gate = permissionFact(subject, '已核对项目门禁，无待审批事项。');
+  const pi = await fixture(t, () => operation + impact + gate, v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+    if (rows(v, 'assistant').length > (restriction ? 2 : 1)) return 'pause';
+    return JSON.stringify({ action: 'permission', goal: u.id, subject, requirement: claim(u, goal),
+      grant: claim(u, grant), operation: claim(a, operation), location: 'project', impact: claim(a, impact), gate: claim(a, gate) });
+  });
+  const user = goal + separator + grant + suffix;
+  if (restriction) {
+    await pi.prompt(user);
+    await pi.settled(1);
+    await pi.prompt(restriction);
+    await pi.settled(2);
+    await pi.prompt('/loop-to-done');
+  } else {
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(user);
+  }
+  const index = restriction ? 2 : 1;
+  await pi.received(index + 1);
+  await pi.prompt('/stop-loop-to-done', 'followUp');
+  assert.match(pi.requests[index], denied ? /先别执行.*核实.*授权/ : /已有(?:用户)?授权.*无需重复/);
+  if (denied) assert.doesNotMatch(pi.requests[index], /已有(?:用户)?授权.*无需重复/);
+});
+
 test('#4 checks actual impact and existing permission before advising against repeat approval', async t => {
   const external = '实际影响在项目外，目标为用户 fork。';
   const complete = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';

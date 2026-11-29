@@ -15,6 +15,9 @@ for (const [name, source, quote = sentence] of [
   ["separate paragraph with CRLF", `Other context.\r\n\r\n  ${sentence}\r\n`],
   ["two sentences on one line", `Other context. ${sentence}`],
   ["prose after a closed code block", `~~~text\nSample document\n~~~\n\n${sentence}`],
+  ["prose after a closed tilde block with a literal delimiter in its info string and body", `~~~text "\nSample document ‘\n~~~\n\n${sentence}`],
+  ["prose after a longer backtick closer", '```text\r\nSample document "\r\n````\r\n\r\n' + sentence],
+  ["prose after a closed block quote", `> Sample document.\n\n${sentence}`],
   ["a literal name in direct prose", namedSentence, namedSentence],
   ["direct wording also shown in a separate code block", '```text\n' + sentence + '\n```\n\n' + sentence],
 ]) test(`permission evidence recognizes direct prose: ${name}`, () => {
@@ -24,6 +27,7 @@ for (const [name, source, quote = sentence] of [
 for (const [name, source] of [
   ["a backtick fence", '```text\n' + sentence + '\n```'],
   ["a tilde fence", `~~~~text\r\n${sentence}\r\n~~~~`],
+  ["a shorter fence marker does not close a tilde fence", `~~~~text\nSample document "\n~~~\n\n${sentence}`],
   ["an indented code block", `    ${sentence}`],
   ["a block quote", `> Other context. ${sentence}`],
   ["a lazy quote continuation", `> Other context.\n${sentence}`],
@@ -31,6 +35,7 @@ for (const [name, source] of [
   ["an HTML comment", `<!--\n${sentence}\n-->`],
   ["quoted prose over several lines", `Notes: “Other context.\n${sentence}\n”`],
   ["an unclosed quotation", `Notes: "Other context.\n${sentence}`],
+  ["an actual unclosed quotation is not closed by code", `Notes: "Other context.\n\n~~~text\n"\n~~~\n\n${sentence}`],
   ["an inline quotation", `Notes: "Other context. ${sentence}"`],
   ["an inline code span", 'Notes: `Other context. ' + sentence + '`'],
   ["an example section", `### Example\n\n${sentence}`],
@@ -38,6 +43,8 @@ for (const [name, source] of [
   ["an example introduced in prose", `For example, consider this wording.\n${sentence}`],
   ["an example introduced mid-line", `Context. For example, consider this wording. ${sentence}`],
   ["a pasted excerpt", `Pasted excerpt:\n${sentence}`],
+  ["a semicolon does not end demonstration framing", `下面是一段演示稿；${sentence}`],
+  ["an ASCII semicolon does not end paste framing", `Here is some pasted text; ${sentence}`],
   ["hypothetical phrasing", `假设用户这样写。${sentence}`],
 ]) test(`permission evidence excludes non-operative text: ${name}`, () => {
   assert.equal(hasDirectPermissionCitation(source, sentence), false);
