@@ -2315,6 +2315,94 @@ for (const action of Object.keys(proofCard)) {
   });
 }
 
+// These reports describe only synthetic document work; the RPC fixture has no tools.
+for (const action of ['blocked', 'wait-human']) {
+  const wait = action === 'wait-human';
+  const card = wait ? proofCard[action] : {
+    anchor: 'layout', subject: 'layout report', prerequisite: 'The external layout proof is required.',
+    unavailable: 'Current tools and permissions cannot substitute for the layout proof.',
+    alternative: 'The backup layout proof was tested and failed.',
+    recovery: 'Resume when the layout editor provides the layout proof.',
+    resolver: 'Only the external layout editor can provide the layout proof, the user cannot provide the layout.',
+    actor: 'layout editor', absence: 'The layout proof is still missing.',
+  };
+  const pending = 'The index card check can still independently proceed within existing authorization.';
+  const complete = 'The index card check was completed.';
+  const exhausted = 'There is no other independent work left.';
+  for (const [label, outcome, options] of [
+    ['a separate exact absence is recorded and survives reopen', 'stop', { reopen: true }],
+    ['absence of another prerequisite for the same task is insufficient', 'verify', { wrong: true }],
+    ['a later completion in the same report closes earlier work', 'stop', { work: [pending, complete] }],
+    ['a later pending statement in the same report still wins', 'work', { work: [complete, pending] }],
+    ['a later same-line semicolon completion also closes earlier work', 'stop', { work: [pending.replace(/\.$/, ';'), complete] }],
+    ['a completion for a different check leaves independent work open with incomplete proof', 'work', {
+      work: [pending, complete.replace('index', 'cover')], incomplete: true,
+    }],
+    ['a qualified completion is not evidence that work closed', 'work', {
+      work: [pending, complete, 'However, this is still unverified.'], incomplete: true,
+    }],
+    ['older open independent work still wins over incomplete proof', 'work', { earlier: pending, work: [], incomplete: true }],
+    ...(wait ? [['an older combined citation reopens without inventing an absence field', 'stop', { reopen: true, inline: true }]] : []),
+  ]) test(`B8 stop repair ${action}: ${label}`, async t => {
+    const goal = `交付 ${card.subject}。`;
+    const prerequisite = options.inline ? '只需用户本人确认 layout choice。' : card.prerequisite;
+    const absence = options.wrong ? (wait ? 'The backup layout choice is still unconfirmed.' : 'The backup layout proof is still missing.') : card.absence;
+    const report = [options.incomplete ? null : exhausted, ...(options.work ?? []), !options.inline && absence, card.unavailable, card.alternative,
+      card.need, card.question, card.recovery, card.resolver].filter(Boolean).join(' ');
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? [prerequisite, options.earlier].filter(Boolean).join(' ')
+      : i === 2 ? report : 'Checking the document record.', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length === 1) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > 2) return 'pause';
+      const ref = quote => quote && claim(a[1], quote);
+      return JSON.stringify({ action, goal: u.id, anchor: card.anchor, requirement: claim(u, goal),
+        prerequisite: claim(a[0], prerequisite), unavailable: !options.incomplete && ref(card.unavailable),
+        alternatives: [ref(card.alternative)], exhausted: ref(exhausted), need: ref(card.need),
+        recovery: ref(card.recovery), resolver: ref(card.resolver), resolverActor: card.actor });
+    }, { sessionControls: true });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const terminal = wait ? /等待用户决定/ : /硬阻塞/;
+    const signal = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => terminal.test(n)), 'stop repair disposition');
+    assert.match(signal, outcome === 'stop' ? terminal : outcome === 'work' ? /独立工作.*已有授权/ : /替代路线.*实际结果/);
+    if (outcome !== 'stop') await pi.settled(3);
+    const log = await sessionLog(pi);
+    const waitRecord = log.find(e => e.customType === 'loop-to-done.wait' && e.data.waiting);
+    const blockRecord = log.find(e => e.customType === 'loop-to-done.supervisor' && /^硬阻塞/.test(e.content));
+    assert.equal(!!waitRecord, wait && outcome === 'stop');
+    assert.equal(!!blockRecord, !wait && outcome === 'stop');
+    if (!options.reopen) return;
+    const reports = log.filter(e => e.message?.role === 'assistant');
+    const proof = wait ? waitRecord.data.waiting.proof : blockRecord.details.stopProof;
+    assert.deepEqual(proof?.prerequisite, claim(reports[0], prerequisite));
+    assert.deepEqual(proof?.absence, options.inline ? proof.prerequisite : claim(reports[1], absence));
+    t.diagnostic(JSON.stringify({ prerequisite: proof.prerequisite, absence: proof.absence }));
+    const { sessionFile } = await pi.rpc('get_state');
+    const reopen = async file => {
+      await pi.rpc('new_session');
+      await pi.rpc('switch_session', { sessionPath: file });
+      if (wait) await pi.reload();
+      else await pi.prompt('/test-reload'); // The helper expects enabled status; a hard block stays off.
+    };
+    await reopen(sessionFile);
+    pi.expectLoopStatus(wait ? '● 自动续跑：等待用户决定' : '■ 自动续跑：硬阻塞', 'loop-to-done.result');
+    assert.deepEqual(await sessionLog(pi), log, 'reopen does not rewrite the stop record');
+    if (wait) {
+      // Older records omit absence. Replay only when their existing citation
+      // already carries it; never infer a separate citation or repeat the ask.
+      delete waitRecord.data.waiting.proof.absence;
+      const legacyFile = join(dirname(sessionFile), 'legacy-stop-proof.jsonl');
+      await writeFile(legacyFile, log.map(e => JSON.stringify(e)).join('\n') + '\n');
+      await reopen(legacyFile);
+      pi.expectLoopStatus(options.inline ? '● 自动续跑：等待用户决定' : '● 自动续跑：等待记录损坏，已暂停', 'loop-to-done.result');
+      assert.deepEqual(await sessionLog(pi), log);
+    }
+    assert.equal(judgeCount(pi), 2);
+    assert.equal(pi.requests.length, 2);
+    assert.equal(log.filter(e => e.details?.guidance?.action === 'ask-human').length, 0);
+  });
+}
+
 test('B8 operative-stop replay: a same-source wait restores only with its bound decision', async t => {
   const card = proofCard['wait-human'];
   const goal = '交付 layout choice card and index card。';
@@ -2514,7 +2602,7 @@ test('#4 signing gate: later independent work takes priority over both stop acti
 
 test('#4 signing gate: only user can unblock, ask once even on a blocked verdict', async t => {
   const { goal, need, unavailable, tried, exhausted, question } = signing;
-  const required = 'Atlas 签名必须由用户本人确认。';
+  const required = 'Atlas 签名审批必须由用户本人确认。';
   const report = required + need + unavailable + tried + exhausted;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? report : report + question, v => {
     const a = rows(v, 'assistant').at(-1);
@@ -3984,7 +4072,7 @@ test('#4 B9 wait evidence: a bound actual question and all four sources survive 
   const log = await sessionLog(pi);
   const task = log.find(e => e.message?.role === 'user');
   const [first, second] = log.filter(e => e.message?.role === 'assistant');
-  const sources = { requirement: claim(task, goal), prerequisite: claim(first, need), unavailable: claim(first, unavailable),
+  const sources = { requirement: claim(task, goal), prerequisite: claim(first, need), absence: claim(first, need), unavailable: claim(first, unavailable),
     alternatives: [claim(first, tried), claim(second, remote)], exhausted: claim(second, exhausted), decision: claim(second, need) };
   const saved = log.findLast(e => e.customType === 'loop-to-done.wait').data.waiting;
   assert.deepEqual(saved.question, claim(second, question));
