@@ -2427,6 +2427,16 @@ for (const action of ['blocked', 'wait-human']) {
     await reopen(sessionFile);
     pi.expectLoopStatus(wait ? '● 自动续跑：等待用户决定' : '■ 自动续跑：硬阻塞', 'loop-to-done.result');
     assert.deepEqual(await sessionLog(pi), log, 'reopen does not rewrite the stop record');
+    if (wait && options.inline) {
+      const legacy = structuredClone(log);
+      const record = legacy.find(e => e.customType === 'loop-to-done.wait');
+      delete record.data.waiting.proof;
+      const legacyFile = join(dirname(sessionFile), 'legacy-text-only-wait.jsonl');
+      await writeFile(legacyFile, legacy.map(e => JSON.stringify(e)).join('\n') + '\n');
+      await reopen(legacyFile);
+      pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+      assert.deepEqual(await sessionLog(pi), legacy, 'proof-less records hold without a second ask');
+    }
     if (wait) {
       // Older records omit absence. Replay only when their existing citation
       // already carries it; never infer a separate citation or repeat the ask.
@@ -2442,6 +2452,110 @@ for (const action of ['blocked', 'wait-human']) {
     assert.equal(log.filter(e => e.details?.guidance?.action === 'ask-human').length, 0);
   });
 }
+
+// Synthetic layout records only. No human answer, tool action, or permission change.
+for (const [label, outcome, observations, options = {}] of [
+  ['key: confirmation absence is not approval absence', 'verify', ['The layout choice is still unconfirmed.'], { action: 'approve' }],
+  ['key: approval absence is not authorization absence', 'verify', ['The layout choice is still unapproved.'], { action: 'authorize' }],
+  ['key: a different necessity action does not bind the need', 'verify', ['The layout choice is still unapproved.'], { action: 'approve', necessity: 'confirm' }],
+  ['key: exact authorization absence restores', 'wait', ['The layout choice has not yet been authorized.'], { action: 'authorize', absence: [1, 0] }],
+  ['key: a qualified object cannot supply absence', 'verify', ['The layout choice for the index card is still unconfirmed.']],
+  ['key: a different action does not restore this prerequisite', 'wait', ['The layout choice is still unconfirmed.', 'The layout choice has been approved.'], { absence: [1, 0] }],
+  ['order: a later restoration vetoes absence', 'verify', ['The layout choice is still unconfirmed.', 'The layout choice has been confirmed.']],
+  ['order: a later same-row absence supersedes restoration', 'wait', ['The layout choice has been confirmed.', 'The layout choice is still unconfirmed.'], { absence: [1, 1] }],
+  ['order: a later row supplies the latest absence over an inline one', 'wait', ['The layout choice has been confirmed.', 'The layout choice remains unconfirmed.'], { inline: true, absence: [1, 1] }],
+  ['order: a conditional report does not restore a prerequisite', 'wait', ['The layout choice is still unconfirmed.', 'If the draft arrives, the layout choice has been confirmed.'], { absence: [1, 0] }],
+  ['order: a qualified recheck cannot establish current absence', 'verify', ['The layout choice is still unconfirmed.', 'The layout choice has been confirmed, but this is still unverified.']],
+  ['replay: an ambiguous visible question does not trigger a second ask', 'verify', ['The layout choice is still unconfirmed.'], { duplicateQuestion: true }],
+  ['replay: identical absence in the same row requires verification', 'verify', ['The layout choice is still unconfirmed.', 'The layout choice is still unconfirmed.']],
+  ['replay: the same absence text across rows is restorable', 'wait', ['The layout choice is still unconfirmed.'], { earlier: 'The layout choice is still unconfirmed.', absence: [1, 0] }],
+  ['work: exact named verification settles can still verify', 'wait', ['The layout choice is still unconfirmed.'], { work: ['We can still verify the index card check.', 'The index card check was verified.'], absence: [1, 0] }],
+  ['work: exact named completion settles can still complete', 'wait', ['The layout choice is still unconfirmed.'], { work: ['We can still complete the index card check.', 'The index card check was completed.'], absence: [1, 0] }],
+  ['work: a longer independently named validation leaves the shorter item open', 'work', ['The layout choice is still unconfirmed.'], { work: ['The index card can still independently proceed.', 'The index card checks can still independently proceed.', 'The index card checks passed.'] }],
+  ['work: a different check does not settle can still verify', 'work', ['The layout choice is still unconfirmed.'], { work: ['We can still verify the index card check.', 'The index card check v2 was verified.'] }],
+]) test(`B8 stop follow-up ${label}`, { timeout: 15_000 }, async t => {
+  const card = proofCard['wait-human'];
+  const goal = `交付 ${card.subject}。`;
+  const action = options.action ?? 'confirm';
+  const passive = { confirm: 'confirmed', approve: 'approved', authorize: 'authorized' };
+  const prerequisite = options.inline ? '只需用户本人确认 layout choice。'
+    : `The layout choice must be ${passive[options.necessity ?? action]} by the user.`;
+  const need = `The user must ${action} the layout choice.`;
+  const question = `Can you ${action} the layout choice?`;
+  const exhausted = 'There is no other independent work left.';
+  const reports = [[prerequisite, options.earlier].filter(Boolean).join(' '),
+    [exhausted, ...observations, card.unavailable, card.alternative, ...(options.work ?? []), need, question,
+      ...(options.duplicateQuestion ? [question] : [])].join(' ')];
+  const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking the layout record.', v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+    if (a.length === 1) return JSON.stringify({ action: 'continue', goal: u.id });
+    if (a.length !== 2) return 'pause';
+    const ref = quote => claim(a[1], quote);
+    return JSON.stringify({ action: 'wait-human', goal: u.id, anchor: card.anchor, requirement: claim(u, goal),
+      prerequisite: claim(a[0], prerequisite), unavailable: ref(card.unavailable), alternatives: [ref(card.alternative)],
+      exhausted: ref(exhausted), need: ref(need), question: ref(question) });
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  const signal = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'layout stop disposition');
+  assert.match(signal, outcome === 'wait' ? /等待用户决定/ : outcome === 'work' ? /独立工作.*已有授权/ : /替代路线.*实际结果/);
+  if (outcome !== 'wait') await pi.settled(3);
+  const log = await sessionLog(pi);
+  const waits = log.filter(e => e.customType === 'loop-to-done.wait');
+  assert.equal(waits.length, outcome === 'wait' ? 1 : 0);
+  if (outcome === 'wait') {
+    const [row, observation] = options.absence;
+    const assistant = log.filter(e => e.message?.role === 'assistant');
+    assert.deepEqual(waits[0].data.waiting.proof.absence, claim(assistant[row], observations[observation]));
+    const { sessionFile } = await pi.rpc('get_state');
+    await pi.rpc('new_session');
+    await pi.rpc('switch_session', { sessionPath: sessionFile });
+    await pi.reload();
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+    assert.deepEqual(await sessionLog(pi), log, 'switch and reload neither rewrite nor repeat WAIT');
+    assert.equal(judgeCount(pi), 2);
+    assert.equal(pi.requests.length, 2);
+  }
+  assert.ok(!log.some(e => e.details?.guidance?.action === 'ask-human'));
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked'));
+});
+
+for (const [label, observations, blocked] of [
+  ['same object was restored', ['The layout proof is now available.'], false],
+  ['same object went missing again', ['The layout proof is now available.', 'The layout proof is still missing.'], true],
+  ['restoration concerns a separately qualified object', ['The layout proof for the index card is now available.'], true],
+]) test(`B8 stop follow-up external: ${label}`, { timeout: 15_000 }, async t => {
+  const goal = '交付 layout report。';
+  const prerequisite = 'The external layout proof is required and is missing.';
+  const unavailable = 'Current tools and permissions cannot substitute for the layout proof.';
+  const alternative = 'The backup layout proof was tested and failed.';
+  const exhausted = 'There is no other independent work left.';
+  const recovery = 'Resume when the layout editor provides the layout proof.';
+  const resolver = 'Only the external layout editor can provide the layout proof, the user cannot provide the layout.';
+  const reports = [prerequisite, [unavailable, alternative, exhausted, recovery, resolver, ...observations].join(' ')];
+  const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? 'Checking the layout record.', v => {
+    const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+    if (a.length === 1) return JSON.stringify({ action: 'continue', goal: u.id });
+    if (a.length !== 2) return 'pause';
+    const ref = quote => claim(a[1], quote);
+    return JSON.stringify({ action: 'blocked', goal: u.id, anchor: 'layout', requirement: claim(u, goal),
+      prerequisite: claim(a[0], prerequisite), unavailable: ref(unavailable), alternatives: [ref(alternative)],
+      exhausted: ref(exhausted), recovery: ref(recovery), resolver: ref(resolver), resolverActor: 'layout editor' });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  const signal = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'layout stop disposition');
+  assert.match(signal, blocked ? /硬阻塞/ : /替代路线.*实际结果/);
+  if (!blocked) await pi.settled(3);
+  const log = await sessionLog(pi);
+  const block = log.find(e => e.details?.stopProof);
+  assert.equal(!!block, blocked);
+  if (block) {
+    const a = log.filter(e => e.message?.role === 'assistant');
+    assert.deepEqual(block.details.stopProof.absence, observations.length === 2 ? claim(a[1], observations[1]) : claim(a[0], prerequisite));
+  }
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' || e.details?.guidance?.action === 'ask-human'));
+});
 
 test('B8 operative-stop replay: a same-source wait restores only with its bound decision', async t => {
   const card = proofCard['wait-human'];
@@ -3326,7 +3440,8 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
 // Each waiting candidate cites the prerequisite and the checks that rule out alternatives.
 function windowEvidence(need) {
   const anchor = need.includes('签名制品') ? '签名制品' : /maintenance window/i.test(need) ? 'maintenance window' : '维护窗口';
-  return { anchor, prerequisite: anchor + '必须由用户本人确认。', unavailable: '现有工具和授权不能代用户确认' + anchor + '。',
+  const action = /needs to approve/i.test(need) ? '批准' : need.includes('选择') ? '选择' : '决定';
+  return { anchor, prerequisite: `${anchor}必须由用户本人${action}。`, unavailable: `现有工具和授权不能替代${anchor}。`,
     tried: '已实际测试' + anchor + '自动排程，不能提供' + anchor + '审批。' };
 }
 function windowReport(need, tail) {
@@ -4112,7 +4227,7 @@ test('#4 B9 wait evidence: a bound actual question and all four sources survive 
   const log = await sessionLog(pi);
   const task = log.find(e => e.message?.role === 'user');
   const [first, second] = log.filter(e => e.message?.role === 'assistant');
-  const sources = { requirement: claim(task, goal), prerequisite: claim(first, need), absence: claim(first, need), unavailable: claim(first, unavailable),
+  const sources = { requirement: claim(task, goal), prerequisite: claim(first, need), absence: claim(second, need), unavailable: claim(first, unavailable),
     alternatives: [claim(first, tried), claim(second, remote)], exhausted: claim(second, exhausted), decision: claim(second, need) };
   const saved = log.findLast(e => e.customType === 'loop-to-done.wait').data.waiting;
   assert.deepEqual(saved.question, claim(second, question));

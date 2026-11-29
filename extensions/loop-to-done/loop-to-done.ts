@@ -240,16 +240,14 @@ function readWait(branch: ReturnType<ExtensionContext["sessionManager"]["getBran
         || matchingQuestion({ id: question.id, role: "assistant", text: questionText }, question)?.need !== decision.quote) return { kind: "corrupt" };
       const exactClaim = (c: Citation) => {
         const text = messageText(source(c.id, "assistant"));
-        if (text === undefined || text.length > 3600) return;
-        const matches = stopAssertions(text).filter(p => p.quote === c.quote && currentPrerequisite(p));
-        if (matches.length === 1) return matches[0];
+        return text === undefined ? undefined : exactPrerequisiteClaim({ id: c.id, role: "assistant", text }, c.quote);
       };
       // Older proof rows are replayable only if their existing citation itself
       // carried both facts. Do not infer a separate citation or restart the ask.
       if (absence !== undefined && !citation(absence, "assistant")) return { kind: "corrupt" };
       const necessity = exactClaim(prerequisite), missing = exactClaim(absence ?? prerequisite);
-      const subject = humanPrerequisiteSubject(prerequisite.quote, decision.quote);
-      if (!necessity || !missing || !subject || !prerequisiteAbsent(materialSubject(decision.quote) ? "material" : "decision", subject, missing.quote)) return { kind: "corrupt" };
+      const key = humanPrerequisiteKey(prerequisite.quote, decision.quote);
+      if (!necessity || !missing || !key || prerequisiteState(key, missing.quote) !== "missing") return { kind: "corrupt" };
       return { kind: "valid", waiting: { goal, need, through, question: citationOnly(question),
         proof: { requirement: citationOnly(requirement), prerequisite: citationOnly(prerequisite), unavailable: citationOnly(unavailable),
           ...(absence ? { absence: citationOnly(absence) } : {}),
@@ -1127,13 +1125,14 @@ function detourDisposition(rows: Row[], history: Map<string, Guidance>, action: 
   return delivered.length ? unchanged : verify;
 }
 
-const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
+const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|(?:still )?needs? to) (decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
+const onlyDecisionNeed = /^只差用户本人(决定)(?=[^，,。！？；;!?\s]+$)/;
 const decisionQuestion = /^(?:(?:请问[，,\s]*)?(?:请)?你(?:是否|能否|可以)?(?:同意|批准|授权|确认)\s*(.+?)(?:吗)?|(?:do|would|can|will) you (?:agree to|approve|confirm|authorize) (.+?))[?？]$/i;
 const decisionObject = (s: string) => s.trim().toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/\s+/g, " ");
 function neededObject(need: string) {
   if (questioned(need)) return;
   const statement = withoutSeparator(need);
-  const prefix = decisionNeed.exec(statement) ?? /^只差用户本人决定(?=[^，,。！？；;!?\s]+$)/.exec(statement);
+  const prefix = decisionNeed.exec(statement) ?? onlyDecisionNeed.exec(statement);
   if (prefix) return decisionObject(statement.slice(prefix[0].length)) || undefined;
 }
 const materialNeed = /^(?:(?:只|仅)需(?:要)?(?:由)?用户本人|必须由用户本人)(?:来)?提供\s*(.+)$/;
@@ -1234,29 +1233,49 @@ const currentPrerequisite = (p: StopAssertion) => !p.continued && observed(p.quo
   && !/(?:不能断言|尚不能确定|无法确认|据称|曾经|不再需要|并非必需|并不需要|未必)|\b(?:cannot (?:assert|confirm|verify|say)|not (?:true|known|certain) that|not (?:required|necessary|needed|actually required|verified)|previously|used to|no longer|may|perhaps|possibly|reportedly|under (?:the )?(?:prior|previous))\b/i.test(p.quote)
   && !proofSpans(p.quote, true).some(part => qualifiesStop(part.quote));
 
-// Parse the subject of the whole claim, not the task anchor or a name
-// mentioned elsewhere in the sentence. An unrecognized subject cannot bind.
+// A status is about an action on one exact named object, not the task anchor.
 const materialSubject = (s: string) => materialNeed.exec(withoutSeparator(s))?.[1];
-function humanNeedSubject(s: string) {
-  const material = materialSubject(s);
-  return material ? decisionObject(material) : neededObject(s);
-}
 function singleStopSubject(s: string) {
   return !!s && !/[，,；;：:。！？!?、]|以及|而非|或者|\b(?:and|or|not|but|except|instead|neither|nor)\b/i.test(s);
 }
-function humanPrerequisiteSubject(necessity: string, need: string) {
-  const subject = humanNeedSubject(need);
-  const passive = withoutSeparator(necessity).match(/^(.+?)\s+must be (?:approved|confirmed|authorized|chosen) by (?:the )?user$/i)
-    ?? withoutSeparator(necessity).match(/^(.+?)必须由用户本人(?:决定|确认|选择|批准|授权)$/);
-  const active = withoutSeparator(necessity).match(/^only the user can (?:approve|confirm|authorize|choose|decide on) (.+)$/i);
-  const named = passive?.[1] ?? active?.[1];
-  const stated = humanNeedSubject(necessity) ?? (named && decisionObject(named));
-  if (!stated || !subject || !singleStopSubject(subject) || !!materialSubject(necessity) !== !!materialSubject(need)) return;
-  if (stated === subject) return subject;
-  // Existing calendar questions may specialize a bare maintenance-window
-  // requirement. This does not let a different date supply current absence.
-  const window = localizedWindow.exec(subject) ?? /^((?:monday |tuesday |wednesday |thursday |friday |saturday |sunday )?(maintenance window))$/.exec(subject);
-  if (window?.[2] === stated) return subject;
+const decisionActions = {
+  决定: "decide", 确定: "decide", decide: "decide", decided: "decide", undecided: "decide", "decide on": "decide", "decided on": "decide",
+  确认: "confirm", confirm: "confirm", confirmed: "confirm", unconfirmed: "confirm", confirmation: "confirm",
+  批准: "approve", approve: "approve", approved: "approve", unapproved: "approve", approval: "approve",
+  授权: "authorize", authorize: "authorize", authorized: "authorize", unauthorized: "authorize", authorization: "authorize", "a decision": "decide",
+  选择: "choose", choose: "choose", chosen: "choose", 提供: "provide", provided: "provide",
+} as const;
+type PrerequisiteKey = { action: typeof decisionActions[keyof typeof decisionActions] | "external"; object: string };
+function decisionKey(verb: string | undefined, name: string | undefined): PrerequisiteKey | undefined {
+  const action = verb?.toLowerCase();
+  if (!action || !Object.hasOwn(decisionActions, action) || !name) return;
+  const object = decisionObject(name);
+  if (singleStopSubject(object)) return { action: decisionActions[action as keyof typeof decisionActions], object };
+}
+const samePrerequisite = (a: PrerequisiteKey | undefined, b: PrerequisiteKey) => a?.action === b.action && a.object === b.object;
+function humanNeedKey(quote: string) {
+  if (questioned(quote)) return;
+  const s = withoutSeparator(quote);
+  const material = materialSubject(quote);
+  if (material) return decisionKey("provided", material);
+  const prefix = decisionNeed.exec(s) ?? onlyDecisionNeed.exec(s);
+  if (prefix) return decisionKey(prefix[1] ?? prefix[2], s.slice(prefix[0].length));
+}
+function humanNecessityKey(quote: string) {
+  const s = withoutSeparator(quote);
+  const passive = /^(.+?)\s+must be (approved|confirmed|authorized|chosen|decided) by (?:the )?user$/i.exec(s)
+    ?? /^(.+?)必须由用户本人(决定|确定|确认|选择|批准|授权)$/.exec(s);
+  const active = /^only the user can (approve|confirm|authorize|choose|decide on) (.+)$/i.exec(s);
+  return humanNeedKey(quote) ?? decisionKey(passive?.[2] ?? active?.[1], passive?.[1] ?? active?.[2]);
+}
+function humanPrerequisiteKey(necessity: string, need: string) {
+  const key = humanNeedKey(need), stated = humanNecessityKey(necessity);
+  if (!key || !stated || key.action !== stated.action) return;
+  if (key.object === stated.object) return key;
+  // A known calendar qualifier may specialize the necessity. Observations
+  // still have to name the exact qualified object from the need.
+  const window = localizedWindow.exec(key.object) ?? /^((?:monday |tuesday |wednesday |thursday |friday |saturday |sunday )?(maintenance window))$/.exec(key.object);
+  if (window?.[2] === stated.object) return key;
 }
 const externalAbsence = /(?:由缺席的|尚未接通|仍未接通|(?:且|已|仍|当前|目前)离线|不在场)|\b(?:is|remains|currently)\s+(?:(?:still|currently)\s+)?(?:offline|absent|unavailable|missing)\b/i;
 function externalPrerequisiteSubject(quote: string, specified?: string) {
@@ -1268,25 +1287,49 @@ function externalPrerequisiteSubject(quote: string, specified?: string) {
   const named = designated && designated === specified ? designated : person ?? required;
   if (named && singleStopSubject(named)) return decisionObject(named).replace(/^external\s+/, "");
 }
-function prerequisiteAbsent(kind: "decision" | "material" | "external", subject: string, quote: string) {
-  if (/并非|不是|没有离线|可能|预期|\b(?:not offline|not absent|not unavailable|was|previously|expected|unverified|cannot (?:confirm|verify))\b/i.test(quote)) return false;
-  const assertion = withoutSeparator(quote);
-  if (kind !== "external") {
-    const pending = /^(?:仍需|尚需|还需|只差|只需用户本人|仅需用户本人|(?:the )?(?:user|owner|human) (?:still )?needs? to\b)/i.test(assertion)
-      && !!materialSubject(quote) === (kind === "material") && humanNeedSubject(quote.replace(/\bstill needs? to\b/i, "needs to"));
-    const absent = kind === "material"
-      ? /^(.+?)\s+(?:(?:is|remains)\s+(?:still\s+)?missing|has not (?:yet )?been provided)$/i.exec(assertion)?.[1]
-        ?? /^(.+?)(?:仍|尚|还)?(?:未收到|未(?:由用户)?提供)$/.exec(assertion)?.[1]
-      : /^(.+?)\s+(?:(?:is|remains)\s+(?:still\s+)?(?:unconfirmed|undecided|unapproved|missing)|has not (?:yet )?been (?:confirmed|chosen|approved))$/i.exec(assertion)?.[1]
-        ?? /^(.+?)(?:仍|尚|还)?(?:未(?:获(?:得)?|收到)(?:用户)?(?:确认|批准|授权)|未(?:确定|批准|确认))$/.exec(assertion)?.[1];
-    return pending === subject || (!!absent && decisionObject(absent) === subject);
+function prerequisiteState(key: PrerequisiteKey, quote: string): "missing" | "restored" | undefined {
+  const s = withoutSeparator(quote);
+  if (key.action !== "external") {
+    const pending = /^(?:(?:仍|尚|还)需|只差|(?:只|仅)需(?:要)?(?:由)?用户本人|(?:the )?(?:user|owner|human) (?:still )?needs? to\b)/i.test(s)
+      && humanNeedKey(quote);
+    const missing = /^(.+?)\s+(?:is|remains)\s+(?:still\s+)?(unconfirmed|undecided|unapproved|unauthorized)$/i.exec(s)
+      ?? /^(.+?)\s+has not (?:yet )?been (confirmed|decided|chosen|approved|authorized|provided)$/i.exec(s)
+      ?? /^(.+?)(?:仍|尚|还)?未(?:(?:获(?:得)?|收到)(?:用户(?:本人)?)?|由用户(?:本人)?)?(确认|确定|决定|选择|批准|授权|提供)$/.exec(s);
+    if (samePrerequisite(pending || decisionKey(missing?.[2], missing?.[1]), key)) return "missing";
+    const materialMissing = /^(.+?)\s+(?:is|remains)\s+(?:still\s+)?missing$/i.exec(s)?.[1] ?? /^(.+?)(?:仍|尚|还)?未收到$/.exec(s)?.[1];
+    if (key.action === "provide" && materialMissing && decisionObject(materialMissing) === key.object) return "missing";
+    const restored = /^(.+?)\s+(?:(?:is|has been|was)\s+(?:now\s+)?|now\s+)(confirmed|decided|chosen|approved|authorized|provided)(?: by (?:the )?user)?$/i.exec(s)
+      ?? /^(.+?)(?:现已|已(?:经)?)(?:由用户(?:本人)?|获(?:得)?(?:用户(?:本人)?)?)?(确认|确定|决定|选择|批准|授权|提供)$/.exec(s);
+    const acted = /^(?:the )?user (?:has )?(confirmed|decided on|chosen|approved|authorized|provided) (.+)$/i.exec(s)
+      ?? /^用户(?:本人)?(?:现已|已(?:经)?)(确认|确定|决定|选择|批准|授权|提供)\s*(.+)$/.exec(s);
+    const received = /^(.+?)\s+(?:has been|was) received$/i.exec(s)?.[1] ?? /^(.+?)(?:现已|已(?:经)?)收到$/.exec(s)?.[1];
+    const noLongerNeeded = /^(.+?)\s+no longer (?:requires?|needs?)\s+(confirmation|approval|authorization|a decision)$/i.exec(s);
+    if (samePrerequisite(decisionKey(restored?.[2], restored?.[1]), key)
+      || samePrerequisite(decisionKey(acted?.[1], acted?.[2]), key)
+      || samePrerequisite(decisionKey(noLongerNeeded?.[2], noLongerNeeded?.[1]), key)
+      || (key.action === "provide" && received && decisionObject(received) === key.object)) return "restored";
+    return;
   }
-  const status = /^(.+?)\s+(?:(?:is|remains)(?: required and (?:is|remains))?\s+(?:(?:still|currently)\s+)?(?:offline|absent|unavailable|missing)|currently\s+(?:offline|absent|unavailable|missing))$/i.exec(assertion)?.[1]
-    ?? /^(.+?)(?:(?:当前|目前)?(?:不在场|尚未接通|仍未接通)|(?:已|仍|当前|目前)离线)(?:[，,]\s*无法(?:提供|生成|签发|签署).+)?$/.exec(assertion)?.[1];
-  const stated = status && decisionObject(status).replace(/^external\s+/, "");
-  return stated === subject
-    || (/^.+?必须由缺席的?.+?(?:提供|生成|签发|签署)$/.test(assertion) && externalPrerequisiteSubject(quote) === subject)
-    || /^指定(?:的)?(?:外部实体|外部)?(.+)由外部保管且离线$/.exec(assertion)?.[1] === subject;
+  const nameIs = (name: string | undefined) => name && decisionObject(name).replace(/^external\s+/, "") === key.object;
+  const missing = /^(.+?)\s+(?:(?:is|remains)(?: required and (?:is|remains))?\s+(?:(?:still|currently)\s+)?|currently\s+)(?:offline|absent|unavailable|missing)$/i.exec(s)?.[1]
+    ?? /^(.+?)(?:(?:当前|目前)?(?:不在场|尚未接通|仍未接通)|(?:已|仍|当前|目前)离线)(?:[，,]\s*无法(?:提供|生成|签发|签署).+)?$/.exec(s)?.[1];
+  const designatedOffline = /^指定(?:的)?(?:外部实体|外部)?(.+)由外部保管且离线$/.exec(s)?.[1];
+  if (nameIs(missing) || designatedOffline === key.object
+    || (/^.+?必须由缺席的?.+?(?:提供|生成|签发|签署)$/.test(s) && externalPrerequisiteSubject(quote) === key.object)) return "missing";
+  const restored = /^(.+?)\s+(?:(?:is|has been|was)\s+(?:(?:now|back)\s+)?|now\s+)(?:available|online|present|reconnected|provided|restored)$/i.exec(s)?.[1]
+    ?? /^(.+?)\s+(?:is no longer (?:required|needed)|has (?:now )?reconnected)$/i.exec(s)?.[1]
+    ?? /^(?:指定(?:的)?(?:外部实体|外部)?)?(.+?)(?:\s*(?:现已|已(?:经)?)(?:重新)?(?:上线|接通|可用|提供|恢复)|(?:已)?不再(?:需要|依赖))$/.exec(s)?.[1];
+  if (nameIs(restored)) return "restored";
+}
+
+// Follow the same text-only citation rule at admission and on reload. A
+// duplicate on another row remains identifiable by its row id.
+const unqualifiedPrerequisite = (p: StopAssertion) => !p.continued && !proofSpans(p.quote, true).some(c => qualifiesStop(c.quote));
+function exactPrerequisiteClaim(source: Row | undefined, quote: string) {
+  if (!source || source.partial || source.text.length > 3600) return;
+  const matches = stopAssertions(source.text).filter(unqualifiedPrerequisite)
+    .flatMap(p => proofSpans(p.quote, false, p.start)).filter(p => p.quote === quote && currentPrerequisite(p));
+  if (matches.length === 1) return matches[0];
 }
 
 const noWorkLeft = /^(?:(?:目前|当前|现在)?(?:无(?:其他|剩余)|没有(?:其他|剩余|任何))可独立推进的(?:工作|事项)|(?:there is )?(?:currently )?no (?:other |remaining )?independent work(?: left)?)$/i;
@@ -1944,18 +1987,20 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
     ? assertionsIn(r).filter(p => !p.continued && actualFact(p.quote)).map(p => ({ ...p, id: r.id })) : []);
   const workSubject = (quote: string) => {
     const s = withoutSeparator(quote);
-    const name = /^(.+?)\s+can still (?:independently (?:proceed|continue)|proceed independently)(?: within (?:existing|current) authorization)?$/i.exec(s)?.[1]
+    const name = /^.+?\s+can still (?:independently )?(?:verify|complete)\s+(.+?)(?: within (?:existing|current) authorization)?$/i.exec(s)?.[1]
+      ?? /^(.+?)\s+can still (?:independently (?:proceed|continue)|proceed independently)(?: within (?:existing|current) authorization)?$/i.exec(s)?.[1]
       ?? /^(.+?)\s+(?:(?:is|remains)\s+)?(?:still open|reopened|not (?:done|complete))$/i.exec(s)?.[1]
       ?? /^(.+?)(?:(?:仍可|可以)独立(?:推进|完成|核验|验证)|尚未完成|待验证|待核验|重新打开)$/.exec(s)?.[1];
-    return name && objectText(name);
+    return name && singleStopSubject(name) ? objectText(name) : undefined;
   };
   const closesWork = (p: ProofCitation, subject: string | undefined) => {
     if (exhaustionClaim(p)) return true;
     if (!subject || !observed(p.quote) || acceptanceFailure.test(p.quote)) return false;
     const s = withoutSeparator(p.quote);
-    const completed = /^(.+?)\s+(?:(?:is|was|were|has been|have been)\s+)?(?:completed|done|finished|verified)$/i.exec(s)?.[1]
-      ?? /^(.+?)已(?:做完|完成|验证|核验|通过)$/.exec(s)?.[1];
-    return (completed !== undefined && objectText(completed) === subject) || validationBinding(p.quote, subject, [])?.whole === true;
+    const completed = /^(.+?)\s+(?:(?:is|was|were|has been|have been|has|have)\s+)?(?:completed|done|finished|verified|passed|matched|confirmed)$/i.exec(s)?.[1]
+      ?? /^(?:(?:i|we)\s+)?(?:completed|finished|verified)\s+(.+)$/i.exec(s)?.[1]
+      ?? /^(.+?)(?:已(?:做完|完成|验证|核验)|(?:已)?(?:通过|匹配|与预期一致|符合预期))$/.exec(s)?.[1];
+    return completed !== undefined && objectText(completed) === subject;
   };
   const independentFact = (p: ProofSpan) => actualFact(p.quote) && !!workFinding(p)
     && (independentWork(p.quote) || /(?:仍有|尚有|还有|新增|剩余).{0,30}独立.{0,20}(?:要做|待做|待验证|可做)|can still independently proceed/i.test(p.quote))
@@ -2170,11 +2215,7 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
   const unavailableAssertion = wholeStopClaim(unavailable);
   const explicitUnavailable = unavailableAssertion && observed(unavailableAssertion.quote) && toolsUnavailableFor(anchor, unavailableAssertion);
   const singlePrerequisite = !/[；;]/.test(prerequisite.quote);
-  const requiredMaterial = materialNeed.exec(withoutSeparator(prerequisite.quote));
-  const userPrerequisite = singlePrerequisite && related(anchor, prerequisite.quote) && (
-    /^(?:只差用户本人决定|(?:只|仅)需(?:要)?(?:由)?用户本人)/.test(prerequisite.quote) && !!neededObject(prerequisite.quote)
-    || !!requiredMaterial
-    || /必须由用户本人(?:决定|确认|选择|批准|授权)|\b(?:only the user can|must be (?:approved|confirmed|authorized) by (?:the )?user)\b/i.test(prerequisite.quote));
+  const userPrerequisite = singlePrerequisite && related(anchor, prerequisite.quote) && !!humanNecessityKey(prerequisite.quote);
   const actor = v.resolverActor;
   const recoverySubject = recovery && withoutSeparator(recovery.quote).replace(
     /^(?:恢复条件(?:是|为|[:：])|恢复(?:只|仅)需|resume (?:when|once|after)|unblock(?:s|ed)? (?:when|by|once))\s*(?:the\s+)?/i, "");
@@ -2283,18 +2324,43 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
   if (hasCompetingResolver || laterFact(exhausted.id, exhausted.end, p => unfinished(p.quote) && !supersededWork(p))) {
     return verify("unresolved current work or resolver", reports);
   }
-  const reopened = (s: string) => actualFact(s) && ((hasSoftwareFallback && /软签名(?:通过|成功)/.test(s))
-    || ((related(anchor, s) || (hasSoftwareFallback && /软签名/.test(s)))
-      && /已(?:经)?(?:重新)?(?:上线|接通|可用|获准|确认|通过|成功|恢复)|现已|已可|(?:复验|复测|验证|验收|测试)(?:已)?通过|不再(?:需要|依赖)|\b(?:now (?:available|online|authorized|possible|works)|no longer required|has been (?:confirmed|chosen|approved|provided)|passed|succeeded)\b/i.test(s)));
   const firstCondition = reports.reduce((first, c) => c !== exhausted
     && (c.id === first.id ? c.start < first.start : before(c.id, first.id)) ? c : first, prerequisite);
+  // A successful retry is distinct from a change in the named prerequisite.
   if (laterFact(firstCondition.id, firstCondition.start, p => !(p.id === recovery?.id && sameExtent(p, recovery))
-    && reopened(p.quote))) return verify("unbound or conflicting stop proof", requirement ? [requirement] : []);
-  // Necessity and current absence are separate observations. Prefer the
-  // prerequisite's own citation only when it actually establishes both facts.
-  const findAbsence = (kind: Parameters<typeof prerequisiteAbsent>[0], subject: string) => {
-    const absentNow = (p: ProofCitation) => currentPrerequisite(p) && prerequisiteAbsent(kind, subject, p.quote);
-    return absentNow(prerequisite) ? prerequisite : claims.findLast(absentNow);
+    && actualFact(p.quote) && observed(p.quote) && (
+      (hasSoftwareFallback && /软签名(?:通过|成功)/.test(p.quote))
+      || ((related(anchor, p.quote) || (hasSoftwareFallback && /软签名/.test(p.quote)))
+        && /(?:复验|复测|验证|验收|测试)(?:已)?通过|\b(?:passed|succeeded)\b/i.test(p.quote))))) {
+    return verify("unbound or conflicting stop proof", [requirement]);
+  }
+  const findAbsence = (key: PrerequisiteKey) => {
+    // Rows and spans already arrive in order. A partial row after the latest
+    // finding or a mixed/qualified recheck cannot establish a stop.
+    let latest: { state: ReturnType<typeof prerequisiteState>; citation: ProofCitation } | undefined;
+    for (const r of branchRows.slice(branchIndex.get(lastUser.id)! + 1)) {
+      if (r.role !== "assistant") continue;
+      if (r.partial) { latest = undefined; continue; }
+      for (const assertion of assertionsIn(r)) {
+        // The designated offline/authority pair is valid only as the already
+        // checked adjacent clauses, not as a free-standing substring.
+        if (implicitPair && r.id === prerequisite.id && sameExtent(assertion, prerequisiteAssertion)) {
+          if (prerequisiteState(key, prerequisite.quote) === "missing") latest = { state: "missing", citation: prerequisite };
+          continue;
+        }
+        const unqualified = unqualifiedPrerequisite(assertion);
+        for (const part of proofSpans(assertion.quote, false, assertion.start)) {
+          if (!actualFact(part.quote)) continue;
+          const state = prerequisiteState(key, part.quote);
+          if (state && unqualified && (state === "restored" ? observed(part.quote) : currentPrerequisite(part))) {
+            latest = { state, citation: { id: r.id, ...part } };
+          } else if (state || proofSpans(part.quote, true).some(p => prerequisiteState(key, p.quote))) {
+            latest = undefined; // The assertion mentions this status but does not establish it.
+          }
+        }
+      }
+    }
+    return latest?.state === "missing" ? latest.citation : undefined;
   };
   if (userPrerequisite) {
     const citeDecision = (ref: unknown) => {
@@ -2306,8 +2372,8 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
     if (!need || !needAssertion || !currentPrerequisite(needAssertion)
       || !related(anchor, need.quote) || questionSource(need) || !before(lastUser.id, need.id)) return verify("unbound or conflicting stop proof", requirement ? [requirement] : []);
     const material = materialNeed.exec(withoutSeparator(need.quote));
-    const subject = humanPrerequisiteSubject(prerequisite.quote, need.quote);
-    const absence = subject && findAbsence(material ? "material" : "decision", subject);
+    const key = humanPrerequisiteKey(prerequisite.quote, need.quote);
+    const absence = key && findAbsence(key);
     if (!absence) return verify("no current prerequisite absence bound to the decision", [prerequisite, need]);
     if (action === "wait-human") {
       const needIndex = branchIndex.get(need.id)!;
@@ -2330,11 +2396,22 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
     for (const r of branchRows.slice(branchIndex.get(lastUser.id)! + 1).reverse()) {
       if (r.role !== "assistant" || r.partial) continue;
       const { actual } = decisionProse(r.text);
-      question = actual.map(p => ({ id: r.id, quote: p.quote })).find(q => matchingQuestion(r, q, actual)?.need === need.quote);
-      if (question) break;
+      const candidates = actual.filter(p => questioned(p.quote) && questionObject(need.quote, p.quote));
+      if (!candidates.length) continue;
+      const candidate = citationOnly({ ...candidates[0], id: r.id });
+      if (matchingQuestion(r, candidate, actual)?.need !== need.quote) return verify("ambiguous WAIT question", [need]);
+      question = candidate;
+      break;
     }
     if (!replayStopBinding(row(requirement.id, "user")!, requirement, need.quote)) return verify("ambiguous decision binding", [requirement, need]);
-    if (question) return { kind: "wait", question, proof: { requirement, prerequisite, absence, unavailable, alternatives, exhausted, decision: need } };
+    if (question) {
+      const replayable = (c: ProofCitation) => {
+        const restored = exactPrerequisiteClaim(row(c.id, "assistant"), c.quote);
+        return restored && sameExtent(c, restored);
+      };
+      if (!replayable(prerequisite) || !replayable(absence)) return verify("ambiguous WAIT citation", [prerequisite, absence]);
+      return { kind: "wait", question, proof: { requirement, prerequisite, absence, unavailable, alternatives, exhausted, decision: need } };
+    }
     // The same need never generates a second reminder on reload or re-judgment.
     if (history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id && g.needQuote === need.quote
       && branchRows.some(r => r.id === g.route && !r.partial && clauses(r.text).includes(need.quote)))) return { kind: "hold", reason: "already asked", evidence: [need] };
@@ -2343,7 +2420,7 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
   if (!recovery || !/恢复条件|恢复(?:只|仅)需|(?:拿到|收到).*后|resume (?:when|once|after)|unblock(?:s|ed)? (?:when|by|once)/i.test(recovery.quote)
     || /重试|稍后|try again|retry later/i.test(recovery.quote)) return verify("unbound or conflicting stop proof", requirement ? [requirement] : []);
   const subject = externalPrerequisiteSubject(prerequisite.quote, specifiedObject);
-  const absence = subject && findAbsence("external", subject);
+  const absence = subject && findAbsence({ action: "external", object: subject });
   if (!absence) return verify("no current prerequisite absence", [prerequisite]);
   return { kind: "blocked", requirement, prerequisite, unavailable, alternatives, exhausted, recovery, absence };
 }
