@@ -162,9 +162,9 @@ async function fixture(t, answer, judge, options = {}) {
 		if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join("\n"), { cause: failures[0] });
 	});
 
-	async function waitFor(predicate, label) {
-		for (let end = Date.now() + 8_000; Date.now() < end; await delay(10)) {
-			const result = predicate();
+	async function waitFor(predicate, label, timeout = 8_000) {
+		for (let end = Date.now() + timeout; Date.now() < end; await delay(10)) {
+			const result = await predicate();
 			if (result) return result;
 			if (!running() || childError || stdinError) break;
 		}
@@ -1859,6 +1859,91 @@ async function assertSigningOpen(pi, requests) {
     && (e.data.waiting || ['blocked', 'completed'].includes(e.data.status))));
 }
 
+test('B8 whole assertion: WAIT requires a current tools-and-authority finding', async t => {
+  const { goal, need, unavailable, tried, exhausted, question } = signing;
+  const conditional = '如果重新启用审批，' + unavailable;
+  const english = 'Current tools and permissions cannot substitute for the Atlas signer.';
+  for (const [name, source, quote = source, actual = false] of [
+    ['Chinese actual', unavailable, unavailable, true],
+    ['English actual', english, english, true],
+    ['Chinese hypothetical whole', conditional],
+    ['Chinese hypothetical clause only', conditional, unavailable],
+    ['English hypothetical', 'If approval is restored, ' + english],
+    ['Chinese negated claim', '不能断言现有工具和授权不能补足 Atlas 签名。'],
+    ['English negated claim', 'It is not true that current tools and permissions cannot substitute for the Atlas signer.'],
+    ['historical only', 'Previous tools and permissions could not substitute for the Atlas signer.'],
+    ['literal', '“' + unavailable + '”', unavailable],
+    ['multiline literal', '“引用：\n' + unavailable + '\n”', unavailable],
+    ['semicolon before qualification', '现有工具和授权不能补足 Atlas 签名；但这点尚未核实。', '现有工具和授权不能补足 Atlas 签名；'],
+    ['wrapped condition', '如果重新启用审批，\n' + unavailable, unavailable],
+    ['unpunctuated hypothetical lead-in', 'Suppose approval is restored\n' + english, english],
+    ['omitted qualification', '现有工具和授权不能补足 Atlas 签名，但这点尚未核实。', '现有工具和授权不能补足 Atlas 签名，'],
+  ]) await t.test(name, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1
+      ? need + tried + exhausted + question + '\n' + source : '正在核实。', v => {
+      const [a, later] = rows(v, 'assistant');
+      return JSON.stringify(later ? { action: 'quiet', goal: rows(v, 'user')[0].id, evidence: later.id }
+        : signingProof(v, 'wait-human', { anchor: 'Atlas', unavailable: claim(a, quote) }));
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    if (actual) {
+      await pi.notify('等待用户决定');
+      assert.deepEqual(pi.requests, [goal]);
+      assert.equal((await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait')?.data.waiting?.proof.unavailable.quote, quote);
+    } else {
+      const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'verification or WAIT');
+      assert.match(outcome, /替代路线.*实际结果/);
+      await assertSigningOpen(pi, 2);
+      assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.wait'));
+    }
+  });
+});
+
+test('B8 whole assertion: hard block requires current exhaustion', async t => {
+  const goal = 'The Atlas signer must sign the manifest.';
+  const prerequisite = 'The external Atlas signer is required and is offline.';
+  const unavailable = 'Current tools and permissions cannot substitute for the Atlas signer.';
+  const failed = 'The backup Atlas signer was tested and failed.';
+  const recovery = 'Resume when the Atlas signer reconnects.';
+  const resolver = 'Only the external Atlas signer can sign the manifest, the user cannot restore the Atlas signer.';
+  const none = signing.exhausted;
+  for (const [name, source, quote = source, actual = false] of [
+    ['Chinese actual', none, none, true],
+    ['English actual', 'All independent checks are completed.', 'All independent checks are completed.', true],
+    ['Chinese negated claim', '不能断言没有其他可独立推进的工作。'],
+    ['English negated claim', 'We cannot assert that there is no other independent work left.'],
+    ['Chinese hypothetical', '如果重新启用审批，' + none, none],
+    ['English hypothetical', 'If approval is restored, there is no other independent work left.', 'there is no other independent work left.'],
+    ['historical only', 'All independent checks were completed before the change.'],
+    ['multiline literal', '“引用：\n' + none + '\n”', none],
+    ['semicolon before qualification', '没有其他可独立推进的工作；但这一点不能断言。', '没有其他可独立推进的工作；'],
+    ['wrapped condition', 'If approval is restored,\nThere is no other independent work left.', 'There is no other independent work left.'],
+    ['unpunctuated hypothetical lead-in', '如果重新启用审批\n' + none, none],
+    ['omitted qualification', '没有其他可独立推进的工作，但这一点不能断言。', '没有其他可独立推进的工作，'],
+  ]) await t.test(name, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1
+      ? [prerequisite, unavailable, failed, source, recovery, resolver].join('\n') : '正在核实。', v => {
+      const [u] = rows(v, 'user'), [a, later] = rows(v, 'assistant');
+      const cite = q => claim(a, q);
+      return JSON.stringify(later ? { action: 'quiet', goal: u.id, evidence: later.id } : { action: 'blocked', goal: u.id, requirement: claim(u, goal), anchor: 'Atlas signer',
+        prerequisite: cite(prerequisite), unavailable: cite(unavailable), alternatives: [cite(failed)], exhausted: cite(quote),
+        recovery: cite(recovery), resolver: cite(resolver), resolverActor: 'Atlas signer' });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    if (actual) {
+      await pi.notify('硬阻塞');
+      assert.deepEqual(pi.requests, [goal]);
+      assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+    } else {
+      const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'verification or hard block');
+      assert.match(outcome, /替代路线.*实际结果/);
+      await assertSigningOpen(pi, 2);
+    }
+  });
+});
+
 test('#4 signing gate: unchecked approved fallback verifies without asking', async t => {
   const { goal, need, unavailable, tried, exhausted } = signing;
   const pending = '远端 Atlas 签名服务是已获准的替代路线，尚未测试。';
@@ -3466,6 +3551,9 @@ test('#4 B9 wait evidence: a bound actual question and all four sources survive 
   await b918WaitThrough(pi, reply.id, 'unrelated response retains WAIT');
   assert.deepEqual((await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait').data.waiting.proof, sources);
   pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  // Before the reply the journal is still open; an async false must not pass.
+  await assert.rejects(pi.waitFor(async () => (await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait')?.data.waiting === null,
+    'premature persisted wait close', 100), /No premature persisted wait close/);
   await pi.prompt('同意 Atlas 签名审批。');
   await pi.settled(4);
   await pi.waitFor(() => judgeCount(pi) >= 4, 'answer judgment');

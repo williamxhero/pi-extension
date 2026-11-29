@@ -486,7 +486,7 @@ type ProofCitation = Citation & ProofSpan;
 const sameExtent = (a: SourceRange, b: SourceRange) => a.start === b.start && a.end === b.end;
 const withoutSeparator = (quote: string) => quote.replace(/[，,。！？；;.!?]$/, "").trimEnd();
 
-function proofSpans(text: string, commas = false, base = 0): ProofSpan[] {
+function proofSpans(text: string, commas = false, base = 0, keepSemicolons = false): ProofSpan[] {
   const spans: ProofSpan[] = [];
   let offset = 0;
   const add = (end: number) => {
@@ -496,7 +496,9 @@ function proofSpans(text: string, commas = false, base = 0): ProofSpan[] {
     if (quote) spans.push({ quote, start, end: start + quote.length });
     offset = end;
   };
-  for (const match of text.matchAll(commas ? /[，,。！？；;!?\n]|\.(?=\s|$)/g : /[。！？；;!?\n]|\.(?=\s|$)/g)) add(match.index + 1);
+  const breaks = commas ? /[，,。！？；;!?\n]|\.(?=\s|$)/g
+    : keepSemicolons ? /[。！？!?\n]|\.(?=\s|$)/g : /[。！？；;!?\n]|\.(?=\s|$)/g;
+  for (const match of text.matchAll(breaks)) add(match.index + 1);
   add(text.length);
   return spans;
 }
@@ -609,8 +611,9 @@ function observed(quote: string) {
 }
 
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
-  options?: { allowActualLabelAfterFence?: boolean; userPermission?: boolean }): ReportSpan[] {
+  options?: { allowActualLabelAfterFence?: boolean; userPermission?: boolean; wholeAssertion?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
+  const statements = (s: string, start: number) => proofSpans(s, false, start, options?.wholeAssertion);
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
   let example: { level?: number; next?: "fence" | "actual" } | undefined;
@@ -684,7 +687,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const label = /^([^:：]+)[:：][ \t]*(.*)$/s.exec(content);
     const title = (label?.[1] ?? content).trimEnd();
     const bodyOffset = offset + line.length - line.trimStart().length + markdown.length - body.length;
-    const addSuffix = (suffix: string) => spans.push(...proofSpans(suffix, false, bodyOffset + content.length - suffix.length));
+    const addSuffix = (suffix: string) => spans.push(...statements(suffix, bodyOffset + content.length - suffix.length));
     if (uncertainFence) {
       // Keep possible findings for the usual chronology and artifact checks.
       // Exclude explicit sample/quote text, but do not trust section extents.
@@ -808,18 +811,19 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     }
     if (report === "expected") structure?.nonActual.push(lineRange);
     if (report === "actual" || (report === "mixed" && mode === "contradiction")) {
-      spans.push(...proofSpans(line, false, offset));
+      spans.push(...statements(line, offset));
     }
   }
   return spans;
 }
 
+const reportLiteral = /<!--[\s\S]*?(?:-->|$)|<(blockquote|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"(?:[^"\\]|\\[\s\S])*(?:"|$)|(?<![\p{L}\p{N}])'(?:[^'\\]|\\[\s\S])*(?:'|$)|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)/giu;
+
 // A citation is still an exact clause, but its start must belong to direct
 // user prose, not to a literal quoted across a sentence or line boundary.
 export function hasDirectPermissionCitation(text: string, quote: string): boolean {
   if (!clauses(text).includes(quote)) return false;
-  const literal = /<!--[\s\S]*?(?:-->|$)|<(blockquote|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"(?:[^"\\]|\\[\s\S])*(?:"|$)|(?<![\p{L}\p{N}])'(?:[^'\\]|\\[\s\S])*(?:'|$)|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)/giu;
-  const literals = [...text.matchAll(literal)];
+  const literals = [...text.matchAll(reportLiteral)];
   for (const span of actualSpans(text, "proof", undefined, { userPermission: true })) {
     if (literals.some(literal => literal.index <= span.start && span.start < literal.index + literal[0].length)) continue;
     if (nonOperativeUserFraming.test(span.quote) || exampleTitle.test(span.quote)) return false;
@@ -898,24 +902,51 @@ function decisionCitation(source: Row, actual: ProofSpan[], ref: unknown): Proof
   if (matches.length === 1) return { id: source.id, ...matches[0] };
 }
 
-const noWorkLeft = /^(?:(?:无(?:其他|剩余)|没有(?:其他|剩余|任何))可独立推进的(?:工作|事项)|(?:there is )?no (?:other |remaining )?independent work(?: left)?)$/i;
-const allWorkDone = /^(?:所有独立工作已验证|(?:其余|所有)?独立(?:交付|工作|验证|核验|检查)(?:(?:和|与|、)(?:交付|工作|验证|核验|检查))*(?:均|都)已(?:做完|完成|验证)|all independent work (?:(?:is|was|has been) )?(?:verified|completed))$/i;
-function exhaustionSpan(source: Row, actual: ProofSpan[], ref: unknown): ProofCitation | undefined {
+// For these two stop-proof slots, read the whole actual assertion before
+// interpreting a citation. Semicolons do not sever a qualifier. A literal
+// may span lines; exclude any assertion touching it, not just its opener.
+function stopAssertions(text: string) {
+  const literals = [...text.matchAll(reportLiteral)];
+  return actualSpans(text, "proof", undefined, { ...decisionReportOptions, wholeAssertion: true }).filter(p => {
+    if (!observed(p.quote) || /[，,；;]$/.test(p.quote)
+      || literals.some(m => p.start < m.index + m[0].length && m.index < p.end)) return false;
+    const line = text.lastIndexOf("\n", p.start - 1);
+    if (line < 0 || text.slice(line + 1, p.start).trim()) return true;
+    // Don't detach a soft-wrapped clause from an incomplete preceding line.
+    const previous = text.slice(text.lastIndexOf("\n", line - 1) + 1, line).trim();
+    if (actualTitle.test(previous.replace(/[：:]$/, "").trimEnd())) return true;
+    return !/[，,；;:：]$/.test(previous)
+      && (/[。！？.!?]$/.test(previous) || !nonOperativeUserFraming.test(previous));
+  });
+}
+
+const noWorkLeft = /^(?:(?:目前|当前|现在)?(?:无(?:其他|剩余)|没有(?:其他|剩余|任何))可独立推进的(?:工作|事项)|(?:there is )?(?:currently )?no (?:other |remaining )?independent work(?: left)?)$/i;
+const allWorkDone = /^(?:所有独立工作已验证|(?:其余|所有)?独立(?:交付|工作|验证|核验|检查)(?:(?:和|与|、)(?:交付|工作|验证|核验|检查))*(?:均|都)已(?:做完|完成|验证)|all independent (?:work|checks|verification|deliverables) (?:(?:is|are|was|were|has been|have been) )?(?:verified|completed))$/i;
+function exhaustionSpan(source: Row, ref: unknown, allowOmittedSeparator: boolean): ProofCitation | undefined {
   if (source.partial || !isRecord(ref) || ref.id !== source.id || typeof ref.quote !== "string") return;
+  const matches = (p: ProofSpan) => ref.quote === p.quote || (allowOmittedSeparator && ref.quote === withoutSeparator(p.quote));
   const corroborates = (s: string) => allWorkDone.test(s) || /^[A-Za-z][\w-]*\s*的独立回归已全部通过$/.test(s);
-  const candidates = actual.filter(sentence => {
-    if (!observed(sentence.quote) || /[，,]$/.test(sentence.quote)) return false;
+  const candidates = stopAssertions(source.text).filter(sentence => {
+    if (/[；;]/.test(sentence.quote)) return false;
     const [first, last, ...rest] = proofSpans(sentence.quote, true);
     if (!first || rest.length) return false;
     const a = withoutSeparator(first.quote);
-    if (!last) return ref.quote === sentence.quote && (noWorkLeft.test(a) || allWorkDone.test(a));
+    if (!last) return matches(sentence) && (noWorkLeft.test(a) || allWorkDone.test(a));
     // Qualify the whole sentence before considering a cited comma clause.
     const b = withoutSeparator(last.quote);
     const claim = noWorkLeft.test(a) && corroborates(b) ? first : noWorkLeft.test(b) && corroborates(a) ? last : undefined;
-    return !!claim && (ref.quote === sentence.quote || ref.quote === claim.quote);
+    return !!claim && (matches(sentence) || matches(claim));
   });
   // A text-only citation cannot say which qualifying claim governs chronology.
   if (candidates.length === 1) return { id: source.id, ...candidates[0] };
+}
+
+const toolAuthority = /^(?:(?:现有|当前)?(?:工具[和与及]授权|授权[和与及]工具|工具[和与及]权限|权限[和与及]工具)(?:均|都)?(?:不能|无法|不足以)(?:代用户确认|补足|替代|取代|生成|提供|确定|确认|签发|签署|满足)\s*([^，,；;：:]+)|(?:the )?(?:current |existing |available )?(?:tools and (?:permissions|authori[sz]ations?)|(?:permissions|authori[sz]ations?) and tools) (?:(?:cannot|can['’]t|are unable to|are insufficient to) (?:substitute for|replace|provide|produce|generate|confirm|sign|satisfy|restore)) (.+))$/i;
+function toolsUnavailableFor(anchor: unknown, span: ProofSpan) {
+  const form = toolAuthority.exec(withoutSeparator(span.quote));
+  const object = form?.[1] ?? form?.[2];
+  return !!object && related(anchor, object)
+    && !/但|除非|如果|假如|假设|若|而非|而且|尚未|可能|曾经|示例|例如|情况下|[，,；;：:。.!?！？]|\b(?:not|if|unless|when|until|without|except|whether|assuming|only|but|although|however|or|instead|possibly|previously|before|after)\b/i.test(object);
 }
 
 const hypotheticalFinding = /^(?:如果|假如|假设|预期|预计|(?:if|assuming|expected|predicted)\b)/i;
@@ -1324,7 +1355,6 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const lastUser = view.rows.findLast(r => r.role === "user");
   const latest = view.rows.findLast(r => r.role === "assistant");
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
-  const noWork = (s: string) => /无(?:其他|剩余)可独立|没有(?:其他|剩余|任何)可独立|no (?:other |remaining )?independent|all independent .* (?:completed|verified)/i.test(s);
   const matchingQuestion = (source: Row | undefined, question: Citation | undefined, evidence: "actual" | "legacy" | ProofSpan[] = "actual") => {
     if (!source || source.partial || !question || question.id !== source.id || question.quote.length > 240) return;
     const statements = evidence === "legacy" ? clauses(source.text)
@@ -1779,10 +1809,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const requirement = citeProof(v.requirement, "user");
     let prerequisite = citeProof(v.prerequisite, "assistant");
     let unavailable = citeProof(v.unavailable, "assistant");
-    const exhaustionSource = action === "wait-human" && isRecord(v.exhausted) ? row(v.exhausted.id, "assistant") : undefined;
-    const exhausted = action === "wait-human"
-      ? exhaustionSource && exhaustionSpan(exhaustionSource, decisionProse(exhaustionSource.text).actual, v.exhausted)
-      : citeProof(v.exhausted, "assistant");
+    const exhaustionSource = isRecord(v.exhausted) ? row(v.exhausted.id, "assistant") : undefined;
+    const exhausted = exhaustionSource && exhaustionSpan(exhaustionSource, v.exhausted, action === "blocked");
     const recovery = citeProof(v.recovery, "assistant");
     const resolver = citeProof(v.resolver, "assistant");
     if (!goal || !acceptsGoal || goal.partial) return verify;
@@ -1797,8 +1825,6 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const externalFact = (s: string) => related(anchor, s) && external.test(s) && (required.test(s)
       || (required.test(requirement?.quote ?? "") && absent.test(s) && !!specifiedObject
         && s.toLowerCase().split(specified)[1]?.startsWith(specifiedObject.toLowerCase())));
-    const unavailableFact = (s: string) => /工具|tools?/i.test(s) && /授权|权限|permission|authori[sz]/i.test(s)
-      && /不能|无法|不足|cannot|can't|unable|lack/i.test(s);
     const attemptPrefix = /^已(?:经)?(?:实际)?(?:核查|测试|尝试|试过|试)(?:了)?\s*|^(?:(?:i|we) )?(?:actually )?(?:checked|tested|tried)\s+/i;
     const routeFailure = /^(?:(?:也|仍|已|实测|经确认)\s*)*(?:拒绝|不支持|不满足|不接受|不匹配|失败|(?:(?:was|is) )?(?:rejected|unsupported|incompatible|denied|failed)|(?:did|does) not match)$/i;
     const uncertainResult = /超时|假如|如果|拟(?:核查|测试|试过|尝试)|可能|但|成功|通过|\b(?:if|timeout|timed out|but|passed|succeeded|successfully)\b/i;
@@ -1888,6 +1914,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           if (r.role !== "assistant" || r.partial) continue;
           const spans = actualSpans(r.text);
           const outcomes = spans.filter(p => observed(p.quote));
+          const authority = stopAssertions(r.text).filter(p => toolsUnavailableFor(anchor, p));
           for (const p of spans) {
             const failed = failedAlternative({ ...p, id: r.id }, r, outcomes);
             const open = untestedAlternative(p.quote) && openRoute(p.quote);
@@ -1896,12 +1923,16 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
               for (const part of proofSpans(p.quote, true)) {
                 const found = capability(part.quote);
                 if (found) facts.push(JSON.stringify(["resolver", found.user ? "user" : found.actor, found.object]));
-                if (related(anchor, part.quote) && unavailableFact(part.quote)) facts.push("tools-and-permissions-unavailable");
               }
               for (const f of stallFacts(p.quote, [subject], grounding)) facts.push(JSON.stringify([f.subject, f.outcome, f.measurement]));
             }
             if (i > after && facts.some(f => !known.has(f))) return blockGuidance;
             for (const fact of facts) known.add(fact);
+          }
+          if (authority.length) {
+            const fact = "tools-and-permissions-unavailable";
+            if (i > after && !known.has(fact)) return blockGuidance;
+            known.add(fact);
           }
         }
         return WAIT_FOR_ACTIVITY;
@@ -1938,15 +1969,15 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     // necessary. The prerequisite must name the retained object itself.
     const retained = withoutSeparator(requirement.quote).match(/^(?:请\s*)?(?:保留|留存|归档|retain\s+|archive\s+|preserve\s+)(.+)$/i)?.[1];
     if (retained && !related(retained, prerequisite.quote)) return verifyBlock();
+    const authority = stopAssertions(row(unavailable.id, "assistant")!.text);
     const condition = row(prerequisite.id, "assistant")!.text;
-    const conditionSpans = proofSpans(condition);
     const implicitPair = prerequisite.id === unavailable.id && prerequisite.end <= unavailable.start
       && !condition.slice(prerequisite.end, unavailable.start).trim()
-      && conditionSpans.some(p => p.start === prerequisite.start) && conditionSpans.some(p => p.end === unavailable.end)
+      && authority.some(p => p.start === prerequisite.start && p.end === unavailable.end)
       && !!specifiedObject && !/[、，,与和及]|\b(?:and|or)\b/i.test(specifiedObject)
       && withoutSeparator(prerequisite.quote).match(/^指定(?:的)?(?:外部实体|外部)?(.+)由外部保管且离线$/)?.[1] === specifiedObject
       && /^(?:现有)?(?:授权[和与及]工具|工具[和与及]授权)(?:均|都)?(?:不能|无法)(?:替代|取代|补足)$/.test(withoutSeparator(unavailable.quote));
-    const explicitUnavailable = proofSpans(unavailable.quote, true).some(p => related(anchor, p.quote) && unavailableFact(p.quote));
+    const explicitUnavailable = authority.some(p => sameExtent(p, unavailable) && toolsUnavailableFor(anchor, p));
     const requiredMaterial = materialNeed.exec(withoutSeparator(prerequisite.quote));
     const userPrerequisite = related(anchor, prerequisite.quote) && (
       /^(?:只差用户本人决定|(?:只|仅)需(?:要)?(?:由)?用户本人)/.test(prerequisite.quote) && !!neededObject(prerequisite.quote)
@@ -2066,9 +2097,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       return result ? [{ ...result, citation: c }] : [];
     });
     const hasSoftwareFallback = routeResults.some(r => r.software);
-    if (routeResults.length !== alternatives.length
-      || (action === "blocked" && !(noWork(exhausted.quote) || /^(?:其余|所有)?独立(?:交付|工作|验证|核验)(?:(?:和|与|、)(?:交付|工作|验证|核验))*(?:均|都)已(?:做完|完成|验证)[。.]?$/.test(exhausted.quote)))
-    ) return verifyBlock();
+    if (routeResults.length !== alternatives.length) return verifyBlock();
     // Exhaustion does not erase an unresolved route, even if the latest
     // message only states recovery. Close it only with a later cited result
     // for the same route; an ambiguous route name is not proof of resolution.
