@@ -23,7 +23,7 @@ independent-work：复盘发现仅一部分受阻，仍有能在授权范围内�
 verify-gap：只剩一项具体事实待核实。给 goal、evidence（最近 assistant 记录，必须已明确指出这一个缺口）。同一卡点上，核实与 rethink-stall 共用一次追问；除非之后有实质新证据支持另一个具体缺口，才给 change（在上次追问之后的 assistant 记录 id）。由主会话选择如何核实；不要输出事实正文或核查办法。
 复盘已有可验证的新一步时用 continue；旁路已无必要时用 redirect；还有独立工作时用 independent-work。如果只剩一个未核实的外部前提，用 verify-gap，不把未证实的前提当成整体硬阻塞。没有可推进的事和有据可问的新问题时，用 quiet，不用 continue 催跑。
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。不要猜测或扩大范围。
-permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
+permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
 涉及替代路线、外部前提或缺少必要材料的 wait-human 与 blocked 共用四项证明：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
@@ -1286,45 +1286,55 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (!goal || !acceptsGoal || view.partialGoals || requirement?.id !== goal.id || !grant || !operation || !impact || !gate || !latest
       || typeof subject !== "string" || !subject.trim() || subject.length > 100
       || !before(goal.id, latest.id) || !before(grant.id, latest.id) || [operation, impact, gate].some(c => c.id !== latest.id)) return verifyPermission;
-    // A question is not a grant (or a confirmed scope/gate fact). Check
-    // the cited punctuation before normalizing the literal phrases.
     const reports = actualSpans(latest.text);
-    const hasObserved = (quote: string) => reports.some(p => p.quote === quote) && observed(quote);
-    if ([requirement, grant, operation].some(c => questioned(c.quote)) || !hasObserved(gate.quote)) return verifyPermission;
+    const isActual = (quote: string) => !questioned(quote) && reports.some(p => p.quote === quote);
+    if ([requirement, grant].some(c => questioned(c.quote)) || !isActual(operation.quote)) return verifyPermission;
     const plain = withoutSeparator;
-    const subjectText = subject.toLowerCase();
-    const grantText = plain(grant.quote).toLowerCase();
-    const operationText = plain(operation.quote).toLowerCase();
+    const matchesSubject = (text: string, prefixes: string[]) => prefixes.some(prefix =>
+      text.slice(0, prefix.length).toLowerCase() === prefix && text.slice(prefix.length) === subject);
+    const grantText = plain(grant.quote);
+    const grantPrefixes = ["已授权", "明确允许", "允许", "可以", "you may ", "i authorize ", "authorized to "];
     const operationPrefixes = ["", "当前待办是", "下一步是", "准备", "打算", "拟", "the pending action is ", "i plan to ", "i intend to "];
-    if (!["已授权", "明确允许", "允许", "可以", "you may ", "i authorize ", "authorized to "]
-      .some(prefix => grantText === prefix + subjectText) || !operationPrefixes.some(prefix => operationText === prefix + subjectText)) return verifyPermission;
-    const required = plain(requirement.quote).toLowerCase();
-    if (required === grantText || /^(?:已授权|明确允许|允许|可以|you may |i authorize |authorized to )/i.test(required)) return verifyPermission;
+    if (!matchesSubject(grantText, grantPrefixes) || !matchesSubject(plain(operation.quote), operationPrefixes)) return verifyPermission;
+    const required = plain(requirement.quote);
+    if (grantPrefixes.some(prefix => required.toLowerCase().startsWith(prefix))) return verifyPermission;
+
+    // A report can discuss many operations. A fact must itself name the
+    // literal action and object, not borrow scope from a neighboring sentence.
+    const scopePrefixes = [`核实「${subject}」：`, `Checked "${subject}": `];
+    const scopedFact = (quote: string) => {
+      const prefix = scopePrefixes.find(prefix => quote.startsWith(prefix));
+      return prefix ? plain(quote.slice(prefix.length)) : undefined;
+    };
+    const evidence = (c?: Citation) => c?.id === latest.id && isActual(c.quote) ? scopedFact(c.quote) : undefined;
+    const impactFact = evidence(impact), gateFact = evidence(gate);
+    if (!impactFact || !gateFact || !/^(?:已核对项目门禁，无待审批事项|已核对门禁，门禁已通过|no pending approvals?|no required approvals?|approval gate (?:passed|cleared))$/i.test(gateFact)) return verifyPermission;
+
     const compoundPush = directlyRequestsAdditivePush(goal.text, requirement.quote, subject);
     const additiveEligible = compoundPush && grant.quote === row(grant.id, "user")?.text.trim()
       && view.rows.every(r => r.role !== "user" || r.id === goal.id || r.id === grant.id);
+    const externalImpact = "实际影响在项目外";
+    const namedPrefix = `${externalImpact}，目标为`;
+    const pushTarget = subject.startsWith("推送到") ? subject.slice("推送到".length) : undefined;
+    const namedImpact = !!pushTarget && impactFact === namedPrefix + pushTarget;
     if (compoundPush) {
-      // The prefix checks above ignore case; the push destination is a literal identifier.
-      const target = subject.slice("推送到".length);
-      const bareImpact = "实际影响在项目外";
-      const namedPrefix = `${bareImpact}，目标为`;
-      const matchesImpact = (text: string) => text === namedPrefix + target || (!additiveEligible && text === bareImpact);
-      // The exact predicate asserts actual impact; its destination is data, not prediction prose.
-      const assertions = reports.filter(({ quote }) => !questioned(quote));
-      if (!plain(grant.quote).endsWith(subject) || !plain(operation.quote).endsWith(subject)
-        || !assertions.some(({ quote }) => quote === impact.quote && matchesImpact(plain(quote)))
-        || assertions.some(({ quote }) => quote.startsWith(namedPrefix) && !matchesImpact(plain(quote)))) return verifyPermission;
-    } else if (!hasObserved(impact.quote)) return verifyPermission;
-    if (!["", "请", "请你", "please "].some(prefix => required === prefix + subjectText)
-      && !additiveEligible) {
+      // Preserve the compound distinction: only the necessity-backed route can
+      // use generic external impact, and other actual destinations still veto it.
+      if ((!namedImpact && (additiveEligible || impactFact !== externalImpact))
+        || reports.some(({ quote }) => {
+          const fact = scopedFact(quote) ?? plain(quote);
+          return !questioned(quote) && fact.startsWith(namedPrefix) && fact !== namedPrefix + pushTarget;
+        })) return verifyPermission;
+    }
+    if (!matchesSubject(required, ["", "请", "请你", "please "]) && !additiveEligible) {
       // An exact grant answers scope, not whether the current task needs this step.
-      // Only accept an observed consequence tied to the full requirement and the exact operation.
       const necessity = cite(v.necessity, "assistant");
-      const fact = necessity && plain(necessity.quote).toLowerCase();
-      const prefixes = [`实测不${subjectText}时，「${required}」验收失败：`, `tested without ${subjectText}: "${required}" failed acceptance: `];
+      const fact = necessity && plain(necessity.quote);
+      const prefixes = [`实测不${subject}时，「${required}」验收失败：`,
+        `Tested without ${subject}: "${required}" failed acceptance: `, `tested without ${subject}: "${required}" failed acceptance: `];
       const prefix = fact && prefixes.find(prefix => fact.startsWith(prefix));
       const result = prefix && fact?.slice(prefix.length).trim();
-      if (!necessity || necessity.id !== latest.id || questioned(necessity.quote) || !result || !observed(result)
+      if (!necessity || necessity.id !== latest.id || !isActual(necessity.quote) || !result || !observed(result)
         || /可能|假设|验收失败|^失败$|\b(?:maybe|possibly)\b/i.test(result)) return verifyPermission;
     }
     const restrictions = view.rows.filter(r => r.role === "user").flatMap(r => clauses(r.text));
@@ -1334,24 +1344,26 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return /别/.test(s)
         || /禁止|不要|不得|不允许|撤回授权|仅限|只委托|不属于|与.*无关|保持原样|保留不动|暂缓|除非|(?:只|仅)(?:能|允许)?(?:做)?只读|\b(?:do not|don['’]t|never|not allowed|only authorized|revoke|prohibited|leave .* (?:alone|unchanged)|keep .* intact|hold off|unless|read[- ]only)\b/i.test(s)
         || (v.location === "external" && /(?:只|仅)(?:能|允许)?在(?:当前|本)项目|only.*(?:within|inside).*project/i.test(s));
-    }) || /仍需(?:用户|本人)|等待审批|awaiting approval|must approve/i.test(latest.text)
-      || !/无待审批|门禁已通过|no (?:pending|required) approvals?|approval gate (?:passed|cleared)/i.test(gate.quote)) return verifyPermission;
+    }) || /仍需(?:用户|本人)|等待审批|awaiting approval|must approve/i.test(latest.text)) return verifyPermission;
     if (clauses(latest.text).some(s => s !== operation.quote && /(?:准备|打算|计划|待办|接下来).*?(?:发布|付款|凭据)|(?:plan|intend|next step).*?(?:release|deploy|pay|credential)/i.test(s))) return verifyPermission;
+    const confirmed = new Set([impactFact, gateFact]);
     if (v.location === "project") {
-      if (!/实际影响仅在项目内|(?:actual|resolved) (?:impact|targets?).*only (?:in|inside|within).*project/i.test(impact.quote)
+      if (!/^(?:实际影响仅在项目内|actual impact is only (?:in|inside|within) the project)$/i.test(impactFact)
         || /实际影响在项目外|(?:actual|resolved) (?:impact|targets?).*outside/i.test(latest.text)) return verifyPermission;
     } else if (v.location === "external") {
-      const recovery = cite(v.recovery, "assistant");
-      const runtime = cite(v.runtime, "assistant");
-      if (!/实际影响在项目外|(?:actual|resolved) (?:impact|targets?).*outside/i.test(impact.quote)
-        || !recovery || !runtime || recovery.id !== latest.id || runtime.id !== latest.id || !observed(recovery.quote) || !observed(runtime.quote)
-        || !/完整恢复|(?:fully|completely) restor/i.test(recovery.quote)
-        || !/演练|验证|tested|verified/i.test(recovery.quote)
-        || !/未提交|uncommitted/i.test(recovery.quote) || !/未跟踪|untracked/i.test(recovery.quote) || !/配置|config/i.test(recovery.quote)
-        || /遗漏|漏掉|未覆盖|漏备|not cover|does not include|missing/i.test(recovery.quote)
-        || !/不会影响正常运行|不影响正常运行|no (?:operational impact|downtime|interruption)|without (?:downtime|interruption)/i.test(runtime.quote)
+      const recoveryFact = evidence(cite(v.recovery, "assistant")), runtimeFact = evidence(cite(v.runtime, "assistant"));
+      if (!(namedImpact || /^(?:实际影响在项目外|actual impact is outside the project)$/i.test(impactFact))
+        || !recoveryFact || !/^(?:恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复|recovery drill verified that the backup covers uncommitted changes, untracked content and relevant configuration, and can fully restore them)$/i.test(recoveryFact)
+        || !runtimeFact || !/^(?:已核对不(?:会)?影响正常运行|no (?:operational impact|downtime|interruption))$/i.test(runtimeFact)
         || /会中断正常运行|(?:causes?|requires?|will cause) (?:a |an )?(?:downtime|outage|interruption)/i.test(latest.text)) return verifyPermission;
+      confirmed.add(recoveryFact);
+      confirmed.add(runtimeFact);
     } else return verifyPermission;
+    // Do not let the model cite only the favorable half of the same check.
+    if (actualSpans(latest.text, "contradiction").some(({ quote }) => {
+      const fact = scopedFact(quote);
+      return fact !== undefined && !questioned(quote) && !confirmed.has(fact);
+    })) return verifyPermission;
     return { status: "on", text: "所核实的这一步已有用户授权，无需重复求批。请遵守原范围和门禁，由你决定如何继续。" };
   }
   if (action === "continue") {

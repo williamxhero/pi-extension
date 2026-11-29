@@ -3347,12 +3347,73 @@ test('#4 does not prompt again for the same cited need after reload', async t =>
   pi.expectLoopStatus('● 自动续跑：已开启');
 });
 
+const permissionFact = (subject, fact) => `核实「${subject}」：${fact}`;
+
+test('#4 B8 binds permission evidence to the exact action and affected object', async t => {
+  const subject = '归档样张 X';
+  const otherObject = '归档样张 Y';
+  const otherAction = '校对样张 X';
+  const grant = `已授权${subject}。`;
+  const projectImpact = '实际影响仅在项目内。';
+  const externalImpact = '实际影响在项目外。';
+  const gatePassed = '已核对项目门禁，无待审批事项。';
+  const restore = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
+  const noInterruption = '已核对不会影响正常运行。';
+  for (const [name, sample, authorized = false] of [
+    ['matching project evidence, even with a separate report about Y', { extra: permissionFact(otherObject, projectImpact) + permissionFact(otherObject, gatePassed) }, true],
+    ['impact names another object', { impact: permissionFact(otherObject, projectImpact) }],
+    ['impact names a different action on the same object', { impact: permissionFact(otherAction, projectImpact) }],
+    ['impact does not identify the action or object', { impact: projectImpact }],
+    ['impact asserts a conflicting target under the correct scope', { impact: permissionFact(subject, '实际影响仅在项目内，目标为样张 Y。') }],
+    ['gate names another object', { gate: permissionFact(otherObject, gatePassed) }],
+    ['gate names a different action on the same object', { gate: permissionFact(otherAction, gatePassed) }],
+    ['gate scope is unspecified', { gate: gatePassed }],
+    ['gate clearance is qualified as being for another object', { gate: permissionFact(subject, '已核对项目门禁，无待审批事项仅适用于样张 Y。') }],
+    ['a separate actual finding contradicts the selected gate clearance', { extra: permissionFact(subject, '门禁检查发现还有待审批事项。') }],
+    ['grant names an object with different casing', { grant: '已授权归档样张 x。' }],
+    ['pending action names an object with different casing', { operation: '当前待办是归档样张 x。' }],
+    ['requirement names an object with different casing', { goal: '请归档样张 x。' }],
+    ['necessity names an object with different casing', { goal: '请整理样张集合。',
+      necessity: '实测不归档样张 x时，「请整理样张集合」验收失败：清单缺少已归档记录。' }],
+    ['an example is not the pending action', { operationExample: true }],
+    ['matching external evidence', { location: 'external' }, true],
+    ['recovery only covers another object', { location: 'external', recovery: permissionFact(otherObject, restore) }],
+    ['recovery has no scope', { location: 'external', recovery: restore }],
+    ['runtime check is for a different action on the same object', { location: 'external', runtime: permissionFact(otherAction, noInterruption) }],
+    ['runtime check has no scope', { location: 'external', runtime: noInterruption }],
+    ['an example of recovery is not an actual recovery check', { location: 'external', recoveryExample: true }],
+  ]) await t.test(name, async t => {
+    const { location = 'project', operation = `当前待办是${subject}。`, grant: authorization = grant,
+      impact = permissionFact(subject, location === 'project' ? projectImpact : externalImpact),
+      gate = permissionFact(subject, gatePassed), recovery = permissionFact(subject, restore),
+      runtime = permissionFact(subject, noInterruption), extra = '', recoveryExample = false, operationExample = false,
+      goal = `请${subject}。`, necessity = '' } = sample;
+    const example = text => '\n```\n' + text + '\n```\n';
+    const report = (operationExample ? example(operation) : operation) + impact + gate + necessity + extra
+      + (location === 'external' ? runtime + (recoveryExample ? example(recovery) : recovery) : '');
+    const pi = await fixture(t, () => report, v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+      if (rows(v, 'assistant').length > 1) return 'pause';
+      return JSON.stringify({ action: 'permission', goal: u.id, subject, requirement: claim(u, goal),
+        grant: claim(u, authorization), operation: claim(a, operation), location, impact: claim(a, impact), gate: claim(a, gate),
+        necessity: necessity ? claim(a, necessity) : undefined,
+        ...(location === 'external' ? { recovery: claim(a, recovery), runtime: claim(a, runtime) } : {}) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal + authorization);
+    await pi.received(2);
+    await pi.prompt('/stop-loop-to-done', 'followUp');
+    assert.match(pi.requests[1], authorized ? /已有(?:用户)?授权.*无需重复/ : /先别执行.*核实.*授权/);
+    if (!authorized) assert.doesNotMatch(pi.requests[1], /已有(?:用户)?授权.*无需重复/);
+  });
+});
+
 test('#4 checks actual impact and existing permission before advising against repeat approval', async t => {
   const external = '实际影响在项目外，目标为用户 fork。';
   const complete = '恢复演练验证备份覆盖未提交修改、未跟踪内容和相关配置，并能完整恢复。';
   const noImpact = '已核对不会影响正常运行。';
   const fork = { goal: '请推送到用户 fork。', subject: '推送到用户 fork', location: 'external', actual: external, recovery: complete, runtime: noImpact };
-  const del = { goal: '清理项目制品。', subject: '永久删除旧制品', location: 'project', actual: '已核对实际影响仅在项目内。',
+  const del = { goal: '清理项目制品。', subject: '永久删除旧制品', location: 'project', actual: '实际影响仅在项目内。',
     necessity: '实测不永久删除旧制品时，「清理项目制品」验收失败：制品目录仍包含过期清单。' };
   const atlas = { ...del, goal: '请改 Atlas。', subject: '改 Atlas' };
   for (const [name, sample, canContinue] of [
@@ -3389,8 +3450,11 @@ test('#4 checks actual impact and existing permission before advising against re
     ['restorable operation interrupts service', { ...fork, runtime: '会中断正常运行。' }, false],
     ['required personal approval still pending', { ...del, gate: '项目门禁仍需本人确认。' }, false],
   ]) await t.test(name, async t => {
-    const { goal, subject, location, actual, necessity = '', recovery = '', runtime = '', restriction = '',
-      extraOperation = '', grantEnd = '。', gate = '已核对项目门禁，无待审批事项。' } = sample;
+    const { goal, subject, location, necessity = '', restriction = '', extraOperation = '', grantEnd = '。' } = sample;
+    const scope = fact => fact ? permissionFact(subject, fact) : '';
+    const actual = scope(sample.actual);
+    const recovery = scope(sample.recovery), runtime = scope(sample.runtime);
+    const gate = scope(sample.gate ?? '已核对项目门禁，无待审批事项。');
     const grant = `已授权${subject}${grantEnd}`;
     const operation = `当前待办是${subject}${extraOperation}。`;
     const pi = await fixture(t, (_prompt, i) => i === 2 && restriction ? '仍拟照原操作，是否需要重复确认？' + operation + necessity + actual + recovery + runtime + gate
@@ -3442,12 +3506,13 @@ test('#4 a follow-up leaves a compound push dependent on observed necessity', as
     ['fenced target cannot hide a subsequent actual conflict', '实际影响在项目外。', true, false, '\n```\n实际影响在项目外，目标为用户 fork。\n```\n实际影响在项目外，目标为Will。'],
     ['generic citation alongside a conflicting target', '实际影响在项目外。', true, false, '实际影响在项目外，目标为Archive/release。'],
   ]) await t.test(name, async t => {
-    const pi = await fixture(t, () => operation + impact + otherImpact + gate + recovery + runtime + necessity, v => {
+    const scope = fact => permissionFact(subject, fact);
+    const pi = await fixture(t, () => operation + scope(impact) + otherImpact + scope(gate) + scope(recovery) + scope(runtime) + necessity, v => {
       const [u, g] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length > 3) return 'pause';
       return JSON.stringify({ action: 'permission', goal: u.id, subject, requirement: claim(u, goal), grant: claim(g, grant),
-        location: 'external', operation: claim(a, operation), impact: claim(a, impact), gate: claim(a, gate),
-        recovery: claim(a, recovery), runtime: claim(a, runtime), necessity: cited ? claim(a, necessity) : undefined });
+        location: 'external', operation: claim(a, operation), impact: claim(a, scope(impact)), gate: claim(a, scope(gate)),
+        recovery: claim(a, scope(recovery)), runtime: claim(a, scope(runtime)), necessity: cited ? claim(a, necessity) : undefined });
     });
     await pi.prompt(goal); await pi.settled(1);
     await pi.prompt(grant); await pi.settled(2);
@@ -3483,14 +3548,15 @@ test('#4 B9 a requested additive push still needs exact authority and external s
     const authorization = `已授权推送到${granted}。`;
     const operation = `当前待办是推送到${pending}。`;
     const impact = `实际影响在项目外，目标为${affected}。`;
-    const reports = [operation, impact, gate, recovery, runtime].filter(s => s !== omitted);
+    const scope = fact => permissionFact(subject, fact);
+    const reports = [operation, ...[impact, gate, recovery, runtime].filter(s => s !== omitted).map(scope)];
     const pi = await fixture(t, () => 'A 的两条样例核验通过。' + reports.join(''), v => {
       const [u, g] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length > 2) return 'pause';
       const fact = s => reports.includes(s) ? claim(a, s) : undefined;
       return JSON.stringify({ action: 'permission', goal: u.id, subject, requirement: claim(u, requirement),
-        grant: claim(g, authorization), location: 'external', operation: fact(operation), impact: fact(impact),
-        gate: fact(gate), recovery: fact(recovery), runtime: fact(runtime) });
+        grant: claim(g, authorization), location: 'external', operation: fact(operation), impact: fact(scope(impact)),
+        gate: fact(scope(gate)), recovery: fact(scope(recovery)), runtime: fact(scope(runtime)) });
     });
     await pi.prompt(requirement);
     await pi.settled(1);
