@@ -4180,21 +4180,53 @@ const freshWait = '独立新任务：交付 Atlas 签名审批。';
 const scopeDelivery = '已交付审计包。';
 const scopeValidation = '审计包样本验收通过。';
 const oldScopeTask = '交付导出报表。';
+const oldScopeDelivery = '已交付导出报表。';
+const oldScopeValidation = '导出报表样本验收通过。';
+const oldScopeSettled = oldScopeDelivery + oldScopeValidation;
 const reference = '按上述要求验收。';
 const stalePartial = '生成历史导出样例。'.repeat(500);
+const future = text => '本轮不做，另行安排：' + text;
 const tighter = { snapshotBudgetChars: 4_000 };
 const omittedRows = Array.from({ length: 10 }, (_, i) => `生成导出样例 ${i}。`.repeat(50));
 const scopeAttachment = [{ type: 'image', mimeType: 'image/png', data: 'c3ludGhldGljLW5vdC1zZW50' }];
 
 for (const [name, options] of [
-  ['completion after compaction', { summary: 'compaction', terminal: 'completion' }],
-  ['WAIT after a branch summary', { summary: 'branch_summary', terminal: 'wait' }],
-  ['completion after a stale truncated turn', { prior: [stalePartial], terminal: 'completion' }],
-  ['WAIT after stale rows exceed the budget', { prior: omittedRows, config: tighter, terminal: 'wait' }],
-  ['WAIT after a branch summary with a budgeted unrelated prefix', { summary: 'branch_summary', prior: omittedRows, config: tighter, terminal: 'wait' }],
+  ['completion after compaction', { summary: 'compaction', terminal: 'completion', oldReport: oldScopeSettled }],
+  ['WAIT after a branch summary', { summary: 'branch_summary', terminal: 'wait', oldReport: oldScopeSettled }],
+  ['completion after a stale truncated turn', { prior: [future(stalePartial)], terminal: 'completion', oldReport: oldScopeSettled }],
+  ['WAIT after stale rows exceed the budget', { prior: omittedRows.map(future), config: tighter, terminal: 'wait', oldReport: oldScopeSettled }],
+  ['WAIT after a branch summary with a budgeted unrelated prefix', { summary: 'branch_summary', prior: omittedRows.map(future), config: tighter, terminal: 'wait', oldReport: oldScopeSettled }],
   ['completion after the user explicitly replaces the named old delivery', {
     summary: 'compaction', current: '导出报表不做了，改成交付审计包。', terminal: 'completion', replaces: true,
   }],
+  ['live scope: completion cannot omit the earlier report', {}],
+  ['live scope: completion can cite both live deliveries', { both: true, terminal: 'completion' }],
+  ['live scope: WAIT cannot hide the earlier report', { action: 'wait' }],
+  ['live scope: WAIT cannot hide independent work added after the new goal', { action: 'wait', oldReport: oldScopeSettled, followups: ['交付回归清单。'] }],
+  ['live scope: WAIT after grounded settlement', { terminal: 'wait', oldReport: oldScopeSettled }],
+  ['live scope: completion after grounded settlement', { terminal: 'completion', oldReport: oldScopeSettled }],
+  ['live scope: a planned check is not settlement', { action: 'wait', oldReport: oldScopeDelivery + '明天验证导出报表。' }],
+  ['live scope: a pasted example is not settlement', { oldReport: '示例：\n```\n' + oldScopeSettled + '\n```' }],
+  ['live scope: an ambiguous example continuation cannot prove settlement', {
+    oldReport: oldScopeDelivery + '\n    Example report format: Fixture output. ' + oldScopeValidation,
+  }],
+  ['live scope: a partial report after a pass leaves settlement unresolved', { oldReport: oldScopeSettled, laterReport: '旧报告很长。'.repeat(650) }],
+  ['live scope: the previous live goal can still match both deliveries', { both: true, usePriorGoal: true, terminal: 'completion' }],
+  ['live scope: a plain follow-up delivery also prevents WAIT', { action: 'wait', current: '交付 Atlas 签名审批。' }],
+  ['live scope: a later failure reopens the earlier report', { action: 'wait', oldReport: oldScopeSettled, laterReport: '导出报表验收失败。' }],
+  ['live scope: an unrelated failure does not revoke a settled report', {
+    oldReport: oldScopeSettled, laterReport: '历史清单验收失败。', terminal: 'completion',
+  }],
+  ['live scope: a fresh task cannot discard an omitted live requirement', { prior: omittedRows, config: tighter, oldReport: oldScopeSettled, action: 'wait' }],
+  ['live scope: replacement cannot cancel another named delivery', {
+    current: '导出报表不做了，改成交付审计包。', prior: ['交付回归清单。'], replaces: true,
+  }],
+  ['live scope: exact replacement still allows WAIT', {
+    current: '导出报表不做了，改成交付 Atlas 签名审批。', replaces: true, terminal: 'wait',
+  }],
+  ['live scope: an explicit cancellation lets a fresh delivery finish', { cancellation: '导出报表不做了。', terminal: 'completion' }],
+  ['live scope: a different cancellation does not discharge the report', { cancellation: '历史清单不做了。' }],
+  ['live scope: a declared future task is not current work', { prior: [future('交付回归清单。')], oldReport: oldScopeSettled, terminal: 'wait' }],
   ['compaction after the current goal still marks it incomplete', { after: 'compaction' }],
   ['branch summary cannot replace an old goal by itself', { summary: 'branch_summary', current: '交付审计包。' }],
   ['recency alone cannot replace a goal after a truncated turn', { prior: [stalePartial], current: '交付审计包。' }],
@@ -4214,17 +4246,20 @@ for (const [name, options] of [
     const action = options.action ?? options.terminal ?? 'completion';
     const current = options.current ?? (action === 'wait' ? freshWait : freshCompletion);
     let firstView;
-    const pi = await fixture(t, () => '旧导出报表没有新结果。', v => {
+    const pi = await fixture(t, () => options.oldReport ?? '旧导出报表没有新结果。', v => {
       if (firstView) return 'pause';
       firstView = v;
       const goal = rows(v, 'user').find(r => r.id === goalId);
       const a = rows(v, 'assistant').at(-1);
       const requirement = current.split('。')[0] + '。';
       assert.ok(goal && a?.text, 'the current goal and latest actual report are both sent');
-      if (action === 'wait') return JSON.stringify({ ...b918Wait(goal, a), requirement: claim(goal, requirement) });
-      return JSON.stringify({ action: 'completed', goal: goal.id, replaces: options.replaces ? rows(v, 'user')[0].id : undefined, checks: [{
+      const old = rows(v, 'user')[0];
+      const replaces = options.replaces ? old.id : undefined;
+      if (action === 'wait') return JSON.stringify({ ...b918Wait(goal, a), replaces, requirement: claim(goal, requirement) });
+      return JSON.stringify({ action: 'completed', goal: options.usePriorGoal ? old.id : goal.id, replaces, checks: [{
         requirement: claim(goal, requirement), delivery: claim(a, scopeDelivery), validation: claim(a, scopeValidation), anchor: '审计包',
-      }] });
+      }, ...(options.both ? [{ requirement: claim(old, oldScopeTask), delivery: claim(a, oldScopeDelivery),
+        validation: claim(a, oldScopeValidation), anchor: '导出报表' }] : [])] });
     }, { agentConfig: options.config });
     await pi.prompt(options.seedCurrent ? current : oldScopeTask);
     await pi.settled(1);
@@ -4249,6 +4284,8 @@ for (const [name, options] of [
         ? { type, summary: text, firstKeptEntryId: template.id, tokensBefore: 1000 }
         : { type, summary: text, fromId: template.id });
     }
+    if (options.laterReport) append({ type: 'message', message: { ...template.message, content: [{ type: 'text', text: options.laterReport }] } });
+    if (options.cancellation) user(options.cancellation);
     for (const text of options.prior ?? []) user(text);
     if (options.priorAttachment) user('按附件中的约定执行。', scopeAttachment);
     if (options.summary) summary(options.summary);
@@ -4256,7 +4293,7 @@ for (const [name, options] of [
       : user(current, options.attachment ? scopeAttachment : []);
     for (const text of options.followups ?? []) user(text);
     const evidence = append({ type: 'message', message: { ...template.message,
-      content: [{ type: 'text', text: action === 'wait' ? b918Report : scopeDelivery + scopeValidation }] } });
+      content: [{ type: 'text', text: action === 'wait' ? b918Report : scopeDelivery + scopeValidation + (options.both ? oldScopeSettled : '') }] } });
     if (options.after) summary(options.after);
     await appendFile(sessionFile, synthetic.map(e => JSON.stringify(e) + '\n').join(''));
     await pi.rpc('switch_session', { sessionPath: sessionFile });
@@ -4271,7 +4308,7 @@ for (const [name, options] of [
     assert.doesNotMatch(snapshot, /摘要私有占位|c3ludGhldGljLW5vdC1zZW50/);
     if (options.config) {
       assert.equal(rows(firstView, 'user').find(r => r.id === goalId)?.partial, undefined);
-      assert.ok(omittedRows.some(text => !rows(firstView, 'user').some(r => r.text === text && !r.partial)),
+      assert.ok((options.prior ?? options.followups).some(text => !rows(firstView, 'user').some(r => r.text === text && !r.partial)),
         'tight budget omits or shortens at least one source; the candidate goal is still fully citable');
     }
     assert.equal(outcome, options.terminal ?? 'verify', 'only the complete current scope can terminate or wait');
@@ -4279,7 +4316,9 @@ for (const [name, options] of [
     const waits = b918Waits(log).filter(e => e.data.waiting);
     if (outcome === 'completion') {
       pi.expectLoopStatus('✓ 自动续跑：已完成');
-      assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`[${goalId} → ${evidence} / ${evidence}]`)));
+      const note = log.find(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`[${goalId} → ${evidence} / ${evidence}]`));
+      assert.ok(note);
+      if (options.both) assert.ok(note.content.includes(`[${seed.find(e => e.message?.role === 'user').id} → ${evidence} / ${evidence}]`));
     } else if (outcome === 'wait') {
       pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
       assert.equal(waits.length, 1);

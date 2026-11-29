@@ -29,7 +29,7 @@ completed：只有每项仍有效的用户要求都已交付并有具体验收�
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
 wait-human：必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
-goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
+goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。「独立新任务」只隔离无关的旧摘录缺口，不取消未结的旧交付。仍有效的交付都要核对；有其它未结交付时，不能仅凭当前事项等待用户。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
 
 有更具体的动作时优先选择，不改变 continue 的含义：当前用户明确授权、任务所需的一条路线还没有测试时，优先选 verify-gap，而不是 continue；已知有可在现有授权内完成但尚未完成的独立工作时，优先选 independent-work，而不是 continue。continue 仍适用于有目标相关进展、获准且必要的只读探索，以及复盘后已有可验证的新一步。verify-gap 的 evidence 引用最新的 assistant 记录，且该记录本身须已指出该缺口；不要改引较早的匹配记录。选择只看当前事实与权限，不把猜测当证据。`;
 
@@ -243,6 +243,8 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   let summaryAt = -1;
   let hasBranchSummary = false;
   const deliveryOnly = new Map<string, string[]>();
+  const deferred = new Set<string>();
+  const cancellations = new Map<string, string>();
   const dependencies = new Set<string>();
   const branch = ctx.sessionManager.getBranch();
   const waiting = waitingOn(branch, sessionId, cycle);
@@ -285,8 +287,17 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
       // Inspect the whole local source, not the excerpt. This classification
       // and the missing text are never sent to the supervisor.
       if (goalDependency.test(raw)) dependencies.add(e.id);
-      const objects = !attachment && clean === raw && standaloneDeliveries(raw.trim().replace(freshGoalPrefix, ""));
-      if (objects) deliveryOnly.set(e.id, objects);
+      if (!attachment && clean === raw) {
+        const text = raw.trim();
+        const future = deferredGoalPrefix.exec(text);
+        const canceled = !partial && canceledDelivery(text);
+        if (canceled) cancellations.set(e.id, canceled);
+        else if (future && standaloneDeliveries(text.slice(future[0].length))) deferred.add(e.id);
+        else {
+          const objects = standaloneDeliveries(text.replace(freshGoalPrefix, ""));
+          if (objects) deliveryOnly.set(e.id, objects);
+        }
+      }
     }
     if (raw.trim() || m.role === "user") rows.push({ id: e.id, role: m.role, text: clean.slice(0, 3600) || "[附件未发送]", partial: partial || undefined });
   }
@@ -328,10 +339,8 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     }
   };
   const goals = rows.filter(r => r.role === "user");
-  // A named cancellation does not cover the abandoned branch whose raw
-  // sources we don't have. Only the explicitly standalone form can cut it.
-  const scope = freshGoalScope(goals, deliveryOnly, humanReplies, hasBranchSummary);
-  const scopedGoals = scope && goals.slice(scope.start);
+  const scope = freshGoalScope(rows, goals, deliveryOnly, deferred, cancellations, humanReplies, hasBranchSummary);
+  const scopedGoals = scope && goals.filter(r => !scope.excluded.has(r.id));
   const active = [...delivered.values()].at(-1);
   const lastGuidance = rows.findLast(r => r.guidance && r.guidance.action !== "continue");
   const lastReview = rows.findLast(r => r.guidance?.action === "review-stall" && r.guidance.goal === active?.goal);
@@ -355,14 +364,13 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     take(lastReview?.guidance?.route ? indexed.get(lastReview.guidance.route) : undefined, Math.min(400, share));
   }
   for (const id of selected.keys()) take(indexed.get(id), budget, true);
-  for (const r of goals.toReversed()) take(r, share);
+  for (const r of (scopedGoals ?? goals).toReversed()) take(r, share);
   for (const r of rows.toReversed()) take(r);
   const missing = (r: Row) => !selected.has(r.id) || selected.get(r.id)?.partial;
   const branchPartialGoals = summaryAt >= 0 || goals.some(missing);
   const view = {
-    partialGoals: scopedGoals ? summaryAt > rows.indexOf(scopedGoals[0])
-      || scopedGoals.some(r => !humanReplies.has(r.id) && (missing(r) || dependencies.has(r.id)))
-      : branchPartialGoals,
+    partialGoals: scopedGoals ? scopedGoals.some(r => !humanReplies.has(r.id)
+      && (missing(r) || dependencies.has(r.id) || summaryAt > rows.indexOf(r))) : branchPartialGoals,
     waiting: waitContext,
     rows: rows.flatMap(r => selected.get(r.id) ?? []),
   };
@@ -982,6 +990,7 @@ function directlyRequestsAdditivePush(source: string, requirement: string, subje
 }
 
 const freshGoalPrefix = /^(?:(?:这是(?:一个)?)?独立(?:的)?新任务\s*[:：]\s*|(?:new standalone task|standalone new task)\s*:\s*)/i;
+const deferredGoalPrefix = /^(?:本轮不做[，,]\s*另行安排|not for this task[;,]\s*schedule separately)\s*[:：]\s*/i;
 const goalDependency = /附件|按(?:上述|上面|前述|原|之前|此前|旧)|(?:原有|之前|旧)的?(?:要求|限制|约定|验收)|沿用|(?:仍然?|继续)有效|(?:见|参考)(?:上文|前文|前述|链接)|\b(?:attachments?|attached|as above|as before|as agreed|previous|prior|same as|carry forward|per the|see (?:the|above|below))\b/i;
 
 function goalChange(text: string | undefined) {
@@ -1007,33 +1016,95 @@ function standaloneDeliveries(text: string): string[] | undefined {
   if (objects.size) return [...objects];
 }
 
-type GoalScope = { goal: string; start: number; replaces?: string };
-function freshGoalScope(goals: Row[], deliveryOnly: Map<string, string[]>, humanReplies: Set<string>, hasBranchSummary: boolean): GoalScope | undefined {
-  // Only user text establishes a boundary. A recency heuristic or a summary
-  // would confuse a new instruction with a step or a supplement to the old one.
-  // Every earlier source must be known not to carry a still-live restriction or
-  // dependency before we can skip it. A settled reply isn't an instruction.
-  let scope: GoalScope | undefined;
-  for (const [start, goal] of goals.entries()) {
-    if (goal.partial || humanReplies.has(goal.id)) continue;
+function canceledDelivery(text: string) {
+  if (questioned(text)) return;
+  const name = /^(?:取消\s*([^。；，,\r\n]+)|不要\s*([^。；，,\r\n]+?)\s*了|([^。；，,\r\n]+?)(?:不做了|不再做))$/.exec(withoutSeparator(text));
+  return (name?.[1] ?? name?.[2] ?? name?.[3])?.trim().toLowerCase();
+}
+
+// Settlement needs a whole, actual delivery and a separate, whole acceptance
+// of the same object. Missing reports and later contrary findings revoke proof;
+// a later fresh pass can establish it again, but only inside the proof window.
+function groundedDeliveries(rows: Row[], after: number, through: number, objects: string[]) {
+  const delivered = new Set<string>();
+  const accepted = new Set<string>();
+  const contrary = contraryToCompletion(false);
+  for (let i = after + 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.role !== "assistant") continue;
+    if (r.partial) { delivered.clear(); accepted.clear(); continue; }
+    const actual = i < through ? actualSpans(r.text, "proof", undefined, { wholeAssertion: true }) : [];
+    for (const p of actualSpans(r.text, "contradiction")) {
+      if (contrary(p.quote) || notRun.test(p.quote)) {
+        for (const object of objects) {
+          if (related(object, p.quote) || (p.peer && related(object, p.peer.quote))) {
+            delivered.delete(object); accepted.delete(object);
+          }
+        }
+      } else if (observed(p.quote) && actual.some(a => sameExtent(a, p))) {
+        const reported = deliveryEvidence(p.quote);
+        if (reported && !reported.label && objects.includes(reported.object)) delivered.add(reported.object);
+        else for (const object of delivered) {
+          if (validationBinding(p.quote, object, objects)?.whole) accepted.add(object);
+        }
+      }
+    }
+  }
+  return objects.every(object => accepted.has(object));
+}
+
+type GoalScope = { goal: string; replaces?: string; excluded: Set<string>; replacementPrefixes: Map<string, string> };
+function freshGoalScope(rows: Row[], goals: Row[], deliveryOnly: Map<string, string[]>, deferred: Set<string>,
+  cancellations: Map<string, string>, humanReplies: Set<string>, hasBranchSummary: boolean): GoalScope | undefined {
+  // A new evidence window is not a replacement. Keep all live sources on
+  // either side; only direct user decisions and grounded prior results retire
+  // a named delivery. Unknown old sources can still carry standing constraints.
+  const excluded = new Set(deferred);
+  const replacementPrefixes = new Map<string, string>();
+  const objects = (r: Row) => deliveryOnly.get(r.id);
+  const matches = (r: Row, name: string | undefined) => !r.partial && objects(r)?.length === 1 && objects(r)?.[0] === name;
+  let boundary: Row | undefined;
+  let replaces: string | undefined;
+  for (const [i, goal] of goals.entries()) {
+    if (goal.partial || excluded.has(goal.id) || humanReplies.has(goal.id)) continue;
+    const old = goals.slice(0, i).filter(r => !excluded.has(r.id) && !humanReplies.has(r.id));
+    const cancellation = cancellations.get(goal.id);
+    if (cancellation) {
+      for (const r of old) if (matches(r, cancellation)) excluded.add(r.id);
+      excluded.add(goal.id);
+      continue;
+    }
     const text = goal.text.trim();
     const named = goalChange(text);
     const fresh = freshGoalPrefix.exec(text);
+    // Named replacement does not cover an abandoned branch with no raw sources.
     if (!fresh && (hasBranchSummary || !named || named.index !== 0)) continue;
-    const body = text.slice((fresh ?? named)![0].length).trimStart();
-    if (!deliveryVerb.test(body) || !requirementBinding(proofSpans(body)[0]?.quote ?? "", false)?.object) continue;
-    const old = goals.slice(scope?.start ?? 0, start).filter(r => !humanReplies.has(r.id));
-    const objects = (r: Row) => deliveryOnly.get(r.id);
+    const prefix = (fresh ?? named)![0];
+    const body = text.slice(prefix.length).trimStart();
+    const first = proofSpans(body)[0]?.quote ?? "";
+    if (!deliveryVerb.test(body) || questioned(first) || !requirementBinding(first, false)?.object) continue;
     if (old.some(r => !objects(r))) continue;
     if (fresh) {
-      scope = { goal: goal.id, start };
+      boundary = goal; replaces = undefined;
     } else {
       const canceled = named?.slice(1).find(Boolean)?.trim().toLowerCase();
-      const replaced = old.find(r => !r.partial && objects(r)?.length === 1 && objects(r)?.[0] === canceled);
-      if (replaced && old.every(r => objects(r)?.every(object => object === canceled))) scope = { goal: goal.id, start, replaces: replaced.id };
+      const removed = old.filter(r => matches(r, canceled));
+      if (!removed.length) continue;
+      for (const r of removed) excluded.add(r.id);
+      boundary = goal; replaces = removed[0].id;
+      replacementPrefixes.set(goal.id, prefix);
+      const deliveries = standaloneDeliveries(body);
+      if (deliveries) deliveryOnly.set(goal.id, deliveries);
     }
   }
-  return scope;
+  if (!boundary) return;
+  const through = rows.indexOf(boundary);
+  for (const r of goals) {
+    if (r === boundary) break;
+    const named = objects(r);
+    if (!r.partial && !excluded.has(r.id) && named && groundedDeliveries(rows, rows.indexOf(r), through, named)) excluded.add(r.id);
+  }
+  return { goal: boundary.id, replaces, excluded, replacementPrefixes };
 }
 
 // Keep qualifiers with their requirement by default. Explicit additive
@@ -1336,19 +1407,20 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const replaced = row(v.replaces, "user");
   const changeGoal = goalChange(goal?.text);
   const canceledObject = changeGoal?.slice(1).find(Boolean)?.trim();
-  const scoped = action !== "blocked" && action !== "permission" && !!scope && goal?.id === scope.goal
-    && (!scope.replaces || scope.replaces === replaced?.id || active === goal.id || waiting?.goal === goal.id);
+  const scopeStop = action === "completed" || action === "wait-human" || action === "human-response";
+  const scoped = action !== "blocked" && action !== "permission" && !!scope && !!goal
+    && (scopeStop ? scopedGoalIds.has(goal.id) : goal.id === scope.goal)
+    && (!scope.replaces || scope.replaces === replaced?.id || active === scope.goal || waiting?.goal === scope.goal);
   // A past goal cannot claim a cleared prefix, and a sibling candidate
   // cannot turn unresolved text in the current window into complete evidence.
   const partialGoals = scoped ? view.partialGoals : branchPartialGoals || view.partialGoals;
   const replacement = !!goal && !!replaced && !partialGoals && before(replaced.id, goal.id)
     && !!canceledObject && replaced.text.toLowerCase().includes(canceledObject.toLowerCase());
-  const startsFresh = scoped && !partialGoals;
+  const startsFresh = scoped && !partialGoals && goal.id === scope.goal;
   const acceptsGoal = !!goal && (!active || goal.id === active || (replacement && replaced.id === active) || startsFresh);
   const superseded = scope && goal && goal.id !== scope.goal && !scopedGoalIds.has(goal.id);
   const activeQuoteFor = (id: string, quote: string) => {
-    if (id !== goal?.id) return quote;
-    const prefix = (replacement || (scoped && scope.replaces)) && changeGoal?.[0].trimStart();
+    const prefix = (scoped && scope.replacementPrefixes.get(id)) || (replacement && id === goal?.id && changeGoal?.[0].trimStart());
     if (prefix && quote.startsWith(prefix)) return quote.slice(prefix.length).trimStart();
     return scoped ? quote.replace(freshGoalPrefix, "") : quote;
   };
@@ -1366,7 +1438,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     if (target) return { need: needs[0], ...target };
   };
   if (waiting && lastUser && lastUser.id !== waiting.through && !replacement
-    && !(startsFresh && action !== "human-response" && goal.id !== waiting.goal) && !(action === "independent-work" && canWork(latest))) {
+    && !(startsFresh && scope?.excluded.has(waiting.goal) && action !== "human-response") && !(action === "independent-work" && canWork(latest))) {
     const response = cite(v.response, "user");
     const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser.id } };
     if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || partialGoals || superseded) return settled;
@@ -1963,6 +2035,25 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     // waiting on its prerequisite. Verify the conflict before asking or waiting.
     const taskQuote = scoped ? activeQuoteFor(requirement.id, requirement.quote) : requirement.quote;
     const requested = requirementBinding(taskQuote, false)?.object;
+    // A valid proof for one prerequisite does not account for the other
+    // deliveries. Inspect their requirements, not the judge's exhaustion claim.
+    if (action === "wait-human" && view.rows.some(r => {
+      if (r.role !== "user" || (scoped && !scopedGoalIds.has(r.id)) || humanReplies.has(r.id)) return false;
+      // Outside a recognized boundary, preserve the existing whole-task proof
+      // for the cited turn; don't mistake its component steps for new tasks.
+      if (!scoped && r.id === requirement.id && requirement.quote === r.text.trim()) return false;
+      const objects: string[] = [];
+      for (const p of completionRequirements(r.text)) {
+        if (r.id === requirement.id && sameExtent(p, requirement)) continue;
+        const quote = activeQuoteFor(r.id, p.quote).replace(freshGoalPrefix, "");
+        if (!deliveryVerb.test(quote) && !p.compound) continue;
+        const named = standaloneDeliveries(quote);
+        if (replacement && r.id === replaced.id && named?.length === 1 && named[0] === canceledObject?.toLowerCase()) continue;
+        if (!named) return true;
+        objects.push(...named);
+      }
+      return objects.length > 0 && !groundedDeliveries(branchRows, branchIndex.get(r.id)!, branchRows.length, objects);
+    })) return verifyBlock();
     if (action === "wait-human" && requested && laterFact(requirement.id, requirement.end, p => observed(p.quote)
       && deliveryEvidence(p.quote)?.object === requested)) return verifyBlock();
     // A retention obligation is not proof that creating a new output is
