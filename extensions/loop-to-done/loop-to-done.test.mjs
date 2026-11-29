@@ -2148,6 +2148,52 @@ test('#4 signing gate: a comma is not the end of the cited claim', async t => {
   });
 });
 
+test('#4 signing gate: a qualifier in the next statement narrows the cited denial', async t => {
+  const goal = 'The signed manifest must come from the external Atlas signer.';
+  const prerequisite = 'The external Atlas signer is required and is offline.';
+  const unavailable = 'Current tools and permissions cannot substitute for the Atlas signer.';
+  const failed = 'The backup Atlas signer was tested and failed.';
+  const exhausted = 'All independent checks are completed.';
+  const recovery = 'Resume when the Atlas signer reconnects.';
+  const cited = 'Only the external Atlas signer can sign the manifest, the user cannot restore the Atlas signer.';
+  for (const [name, resolver, following, terminal] of [
+    ['the absolute denial followed by the cited recovery still stops', cited, '', true],
+    ['an unrelated complete statement still stops', cited, ' The registry entry is unchanged.', true],
+    ['a subjectless statement qualifies the same citation', cited, ' Not on their own.', false],
+    ['another subjectless statement qualifies the same citation', cited, ' Not independently.', false],
+    ['a line break does not make the qualifier independent', cited, '\nNot on their own.', false],
+    ['a line break alone does not close the denial', cited.slice(0, -1), '\nNot independently.', false],
+    ['full-width punctuation does not make the qualifier independent', cited.replace(/\.$/, '。'), ' Not independently.', false],
+    ['a semicolon does not make the qualifier independent', cited.replace(/\.$/, ';'), ' Not on their own.', false],
+    ['an unrelated complete statement on the next line still stops', cited, '\nThe registry entry is unchanged.', true],
+  ]) await t.test(name, async t => {
+    const report = [prerequisite, unavailable, failed, exhausted, resolver + following, recovery].join(' ');
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? report : 'Verifying.', v => {
+      if (rows(v, 'assistant').length !== 1) return 'pause';
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant').at(-1);
+      const cite = quote => claim(a, quote);
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, goal), anchor: 'Atlas signer',
+        prerequisite: cite(prerequisite), unavailable: cite(unavailable), alternatives: [cite(failed)],
+        exhausted: cite(exhausted), recovery: cite(recovery), resolver: cite(resolver), resolverActor: 'Atlas signer' });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    if (!terminal) {
+      const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /硬阻塞/.test(n)), 'verification');
+      assert.match(outcome, /替代路线.*实际结果/, `a qualifier after the cited denial must open verification: ${outcome}`);
+      await assertSigningOpen(pi, 2);
+      return;
+    }
+    await pi.notify('自动续跑：硬阻塞');
+    pi.expectLoopStatus('■ 自动续跑：硬阻塞');
+    assert.equal(pi.requests.length, 1);
+    const log = await sessionLog(pi);
+    assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
+    assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+    assert.match(log.find(e => e.customType === 'loop-to-done.supervisor' && /^硬阻塞/.test(e.content))?.content, /恢复条件：\[.+?\]/);
+  });
+});
+
 test('#4 signing gate: an omitted actual competing resolver prevents asking or stopping', async t => {
   for (const [kind, competing, shouldAsk = false] of [
     ['user-only candidate', '外部保管人也能提供 Atlas 签名。'],

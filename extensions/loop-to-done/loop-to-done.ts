@@ -1851,6 +1851,24 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (!text || text.slice(c.start, c.end) !== c.quote) return;
       return proofSpans(text.replace(/[；;]/g, "，")).find(p => p.start <= c.start && p.end >= c.end);
     };
+    // The next actual statement in this row can still qualify the denial.
+    // A fragment such as "Not independently." cannot stand on its own, even
+    // after punctuation or a line break. Allow the already verified recovery
+    // or a separate English clause with its own subject and finite predicate.
+    // This lookahead can only veto the cited denial, never supply new proof.
+    const subjectOpener = /^(?:the|a|an|this|that|these|those|it|they|we|i|you|he|she|his|her|its|their|our|my|your)\s+\S/i;
+    const finitePredicate = /\b(?:is|are|was|were|be|been|has|have|had|does|do|did|will|would|shall|should|can|cannot|could|may|might|must|remains?|stays?|keeps?)\b/i;
+    const claimIsClosed = (c: ProofCitation, claim: ProofSpan) => {
+      const text = row(c.id, "assistant")?.text;
+      if (!text) return false;
+      const statements = actualSpans(text);
+      const at = statements.findIndex(p => p.start <= claim.start && p.end >= claim.end);
+      if (at < 0) return false;
+      const next = statements[at + 1];
+      if (!next || (recovery?.id === c.id && sameExtent(next, recovery))) return true;
+      const clause = withoutSeparator(next.quote).trim();
+      return subjectOpener.test(clause) && finitePredicate.test(clause);
+    };
     // The only clause allowed before a denial is an independent declaration
     // about the same bound external actor: the exclusive recovery clause above,
     // or "Only <that actor> can <action>". A lead-in that asserts no route
@@ -1878,7 +1896,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       const claimClauses = proofSpans(resolver.quote.slice(claim.start - resolver.start, claim.end - resolver.start), true, claim.start);
       const index = claimClauses.findIndex(p => p.start <= c.start && p.end >= c.end);
       return index >= 0 && index === claimClauses.length - 1
-        && claimClauses.slice(0, index).every(p => actorDeclaration(p.quote));
+        && claimClauses.slice(0, index).every(p => actorDeclaration(p.quote))
+        && claimIsClosed(c, claim);
     };
     const negatedUser = resolverClauses.some(p => !ownMeans.test(p.quote)
       && (/用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)/.test(p.quote) || englishDenial(p)));
