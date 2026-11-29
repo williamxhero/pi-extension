@@ -814,12 +814,13 @@ const decisionReportOptions = { allowActualLabelAfterFence: true };
 function decisionProse(text: string) {
   const literal = /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g;
   const withoutLiterals = text.replaceAll(literal, m => " ".repeat(m.length));
-  const findings = (mode: "proof" | "contradiction") => actualSpans(text, mode, undefined, decisionReportOptions)
+  const proof = actualSpans(text, "proof", undefined, decisionReportOptions);
+  const findings = (mode: "proof" | "contradiction") => (mode === "proof" ? proof : actualSpans(text, mode, undefined, decisionReportOptions))
     .flatMap(s => {
       const visible = withoutLiterals.slice(s.start, s.end);
       return hypotheticalFinding.test(visible.trimStart()) ? [] : proofSpans(visible, true, s.start);
     });
-  return { actual: actualSpans(text, "proof", undefined, decisionReportOptions).filter(s => withoutLiterals[s.start] !== " "), findings };
+  return { actual: proof.filter(s => withoutLiterals[s.start] !== " "), findings };
 }
 
 function decisionCitation(source: Row, actual: ProofSpan[], ref: unknown): ProofCitation | undefined {
@@ -1810,14 +1811,12 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // object, another action — is not evidence about who else can restore.
     const recoveryEvent = typeof actor === "string" && recoverySubject && actorActs(recoverySubject)
       ? recoverySubject.slice(actor.length) : "";
-    const resolverText = resolver?.quote ?? "";
-    const resolverParts = proofSpans(resolverText, true);
     // The same clauses carrying their real offsets in the cited assistant row,
     // so a claim can be read from the sentence it belongs to instead of from the
     // fragment the model happened to quote.
     const resolverClauses = resolver ? subCitations(resolver, true) : [];
     const ownMeans = /用户(?:本人)?(?:也|仍|还)?(?:不能|无法)自行(?:解除|补足|提供|替代|恢复)|\b(?:the\s+)?user (?:also )?(?:cannot|can.t) (?:unblock|provide|substitute|restore|sign|reconnect)\b[^,;.:]{0,40}?\s+on (?:their|his|her) own\b/i;
-    const ownMeansNegated = resolverParts.some(p => ownMeans.test(p.quote));
+    const ownMeansNegated = resolverClauses.some(p => ownMeans.test(p.quote));
     const eventKey = (s: string) => withoutSeparator(s).trim().toLowerCase().replace(/\s+/g, " ");
     const exampleOnly = /^(?:例如|比如|示例|举例|假如|如果|若|设想|假设)/;
     // Only "只有/仅有 <this actor> can <this recovery event>" in a single clause
@@ -1903,7 +1902,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       && (/用户(?:本人)?(?:也)?(?:不能|无法)(?:解除|补足|提供|替代)/.test(p.quote) || englishDenial(p)));
     const externalOnly = !!resolver && !!recoverySubject && actorActs(recoverySubject)
       && related(anchor, resolver.quote, recovery.quote) && external.test(resolver.quote)
-      && (negatedUser || (ownMeansNegated && resolverParts.some(p => exclusiveRecovery(p.quote))));
+      && (negatedUser || (ownMeansNegated && resolverClauses.some(p => exclusiveRecovery(p.quote))));
     if ((v.resolver !== undefined && !externalOnly) || (userPrerequisite && externalOnly)
       || !(userPrerequisite || (externalFact(prerequisite.quote) && externalOnly)) || !(explicitUnavailable || implicitPair)) return verifyBlock();
     const routeResults = alternatives.flatMap(c => {
