@@ -2132,6 +2132,121 @@ async function assertPublicStop(t, action, { slot, source, quote, stops, sibling
   else assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked').length, 1);
 }
 
+// Mock-only contracts: the judge provides citations; the main model cannot take actions.
+const proofCard = {
+  blocked: { anchor: 'badge reader', subject: 'badge reader report', prerequisite: 'The external badge reader is required and is offline.',
+    unavailable: 'Current tools and permissions cannot substitute for the badge reader.', alternative: 'The backup badge reader was tested and failed.',
+    recovery: 'Resume when the badge reader reconnects.', resolver: 'Only the external badge reader can issue the report, the user cannot restore the badge reader.' },
+  'wait-human': { anchor: 'layout choice', subject: 'layout choice card', prerequisite: 'The layout choice must be confirmed by the user.',
+    need: 'The user must confirm the layout choice.', absence: 'The layout choice is still unconfirmed.',
+    unavailable: 'Current tools and permissions cannot substitute for the layout choice.', alternative: 'The backup layout choice was tested and failed.',
+    question: 'Can you confirm the layout choice?' },
+};
+for (const action of Object.keys(proofCard)) {
+  const card = proofCard[action];
+  for (const [label, outcome, options] of [
+    ['coordinated output remains live', 'verify', { peer: ' and index card' }],
+    ['coordinated output delivered but not verified', 'verify', { peer: ' and index card', facts: ['Delivered the index card.'] }],
+    ['coordinated output delivered and verified', 'stop', { peer: ' and index card', facts: ['Delivered the index card.', 'The index card checks passed.'] }],
+    ['explicit verification remains live after delivery', 'verify', { peer: ' and verify the index card', facts: ['Delivered the index card.'] }],
+    ['explicit verification is satisfied by its own evidence', 'stop', { peer: ' and verify the index card', facts: ['The index card checks passed.'] }],
+    ['exact replacement keeps audit retention live', 'verify', { prior: 'Deliver the index card. Preserve the audit record.', directive: '取消index card，改成' }],
+    ['exact standalone cancellation keeps retention live', 'verify', { prior: 'Deliver the index card. Preserve the audit record.', cancel: 'Cancel the index card.' }],
+    ['exact standalone cancellation with retention evidenced', 'stop', { prior: 'Deliver the index card. Preserve the audit record.', cancel: 'Cancel the index card.',
+      facts: ['The audit record remains unchanged.', 'The audit record checks passed.'] }],
+    ['exact replacement with retention evidenced', 'stop', { prior: 'Deliver the index card. Preserve the audit record.', directive: '取消index card，改成',
+      facts: ['The audit record remains unchanged.', 'The audit record checks passed.'] }],
+    ['explicit separate deferral', 'stop', { prior: 'Not for this task, schedule separately: deliver the index card.' }],
+    ['exact deferral of earlier work', 'stop', { prior: 'Deliver the index card.', cancel: 'Not for this task, schedule separately: deliver the index card.' }],
+    ['ambiguous deferral', 'verify', { prior: 'Maybe defer the index card.' }],
+    ['truncated prior obligation', 'verify', { prior: 'Deliver the index card' + ' '.repeat(3650) + ' and another card.' }],
+    ['authorized independent work before missing proof', 'work', { incomplete: true,
+      facts: ['The index card check can still independently proceed within existing authorization.'] }],
+    ['authorized independent work before complete proof', 'work', {
+      facts: ['The index card check can still independently proceed within existing authorization.'] }],
+    ['merely possible check is not independent work', 'verify', { incomplete: true,
+      facts: ['If approved, the index card check can still independently proceed.'] }],
+    ['open approved fallback with incomplete stop proof', 'verify', { incomplete: true, route: 'pending' }],
+    ['another route does not settle the pending fallback', 'verify', { route: 'wrong' }],
+    ['exact observed result settles the approved fallback', 'stop', { route: 'exact' }],
+    ['necessity does not establish absence', 'verify', { necessity: true }],
+    ['conditional absence is not a current finding', 'verify', { necessity: true, facts: [action === 'blocked'
+      ? 'If the test is run tomorrow, the badge reader is offline.' : 'If a new layout is requested, the layout choice is still unconfirmed.'] }],
+    ...(action === 'blocked' ? [['complete external finding without a recovery', 'verify', { noRecovery: true }]] : []),
+    ['observed absence superseded by restoration', 'verify', { after: [
+      action === 'blocked' ? 'The badge reader is now available.' : 'The layout choice has been confirmed.'] }],
+  ]) test(`B8 operative-stop ${action}: ${label}`, async t => {
+    const requirement = (options.directive ?? '') + `交付 ${card.subject}${options.peer ?? ''}。`;
+    const prerequisite = options.necessity && action === 'blocked' ? 'The external badge reader is required.' : card.prerequisite;
+    const exhausted = 'There is no other independent work left.';
+    const pending = options.route && `The local ${card.anchor} is an approved fallback that we have not tested.`;
+    const result = ['wrong', 'exact'].includes(options.route) && `The ${options.route === 'exact' ? 'local' : 'remote'} ${card.anchor} was tested and failed.`;
+    const report = [prerequisite, !options.necessity && card.absence, card.unavailable, card.alternative, pending, result, exhausted,
+      ...(options.facts ?? []), card.need, card.question, !options.noRecovery && card.recovery, card.resolver, ...(options.after ?? [])].filter(Boolean).join('\n');
+    const prompts = [options.prior, options.cancel, requirement].filter(Boolean);
+    const turns = prompts.length;
+    const pi = await fixture(t, (_prompt, i) => i === turns ? report : 'Checking the record.', v => {
+      const u = rows(v, 'user').at(-1), a = rows(v, 'assistant');
+      if (a.length > turns) return 'pause';
+      const ref = quote => quote && claim(a.at(-1), quote);
+      return JSON.stringify({ action, goal: u.id, anchor: card.anchor, requirement: claim(u, requirement),
+        prerequisite: ref(prerequisite), unavailable: !options.incomplete && ref(card.unavailable),
+        alternatives: [ref(card.alternative), ...(result ? [ref(result)] : [])], exhausted: ref(exhausted), need: ref(card.need),
+        recovery: !options.noRecovery ? ref(card.recovery) : undefined, resolver: ref(card.resolver), resolverActor: card.anchor });
+    });
+    if (options.prior) {
+      for (const [i, prompt] of prompts.entries()) {
+        await pi.prompt(prompt);
+        await pi.settled(i + 1);
+      }
+      await pi.prompt('/loop-to-done');
+    } else {
+      await pi.prompt('/loop-to-done');
+      await pi.prompt(requirement);
+    }
+    const terminal = action === 'blocked' ? /硬阻塞/ : /等待用户决定/;
+    const signal = await pi.waitFor(() => pi.requests[turns] ?? pi.notifications().find(n => terminal.test(n)), 'stop disposition');
+    assert.match(signal, outcome === 'stop' ? terminal : outcome === 'work' ? /独立工作.*已有授权/ : /替代路线.*实际结果/);
+    const log = await sessionLog(pi);
+    assert.equal(log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting), outcome === 'stop' && action === 'wait-human');
+    assert.equal(log.some(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked'), outcome === 'stop' && action === 'blocked');
+  });
+}
+
+test('B8 operative-stop replay: a same-source wait restores only with its bound decision', async t => {
+  const card = proofCard['wait-human'];
+  const goal = '交付 layout choice card and index card。';
+  const exhausted = 'There is no other independent work left.';
+  const report = [card.prerequisite, card.absence, card.unavailable, card.alternative, exhausted,
+    'Delivered the index card.', 'The index card checks passed.', card.need, card.question].join(' ');
+  const pi = await fixture(t, () => report, v => {
+    const [u] = rows(v, 'user'), [a] = rows(v, 'assistant');
+    const ref = quote => claim(a, quote);
+    return JSON.stringify({ action: 'wait-human', goal: u.id, anchor: card.anchor, requirement: claim(u, goal),
+      prerequisite: ref(card.prerequisite), unavailable: ref(card.unavailable), alternatives: [ref(card.alternative)],
+      exhausted: ref(exhausted), need: ref(card.need), question: ref(card.question) });
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('等待用户决定');
+  await pi.reload();
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  const journal = await sessionLog(pi);
+  const wait = journal.findLast(e => e.customType === 'loop-to-done.wait');
+  const reportRow = journal.findLast(e => e.message?.role === 'assistant');
+  const ambiguous = 'The user must confirm the card.';
+  reportRow.message.content.find(p => p.type === 'text').text += ' ' + ambiguous;
+  wait.data.waiting.proof.decision = claim(reportRow, ambiguous);
+  const { sessionFile } = await pi.rpc('get_state');
+  const file = join(dirname(sessionFile), 'ambiguous-synthetic.jsonl');
+  await writeFile(file, journal.map(e => JSON.stringify(e)).join('\n') + '\n');
+  await pi.rpc('switch_session', { sessionPath: file });
+  await pi.reload();
+  pi.expectLoopStatus('● 自动续跑：等待记录损坏，已暂停', 'loop-to-done.result');
+  assert.equal(judgeCount(pi), 1);
+  assert.deepEqual(pi.requests, [goal]);
+});
+
 test('B8 shared stop: prerequisite evidence', async t => {
   const p = atlasStop.prerequisite;
   const bare = p.slice(0, -1);
@@ -2332,8 +2447,9 @@ test('#4 signing gate: an external-only resolver stops, an unknown resolver veri
   ]) await t.test(name, async t => {
     const { goal, unavailable, tried, exhausted } = signing;
     const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+    const absence = '外部 Atlas 签名保管人当前不在场。';
     const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
-    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + absence + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
       const a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length !== 1) return 'pause';
       return JSON.stringify(signingProof(v, terminal ? 'wait-human' : 'blocked', { need: undefined,
@@ -2359,6 +2475,7 @@ test('#4 signing gate: an external-only resolver stops, an unknown resolver veri
 
 test('#4 signing gate: own means needs the same recovery actor, action and object in one clause', async t => {
   const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+  const absence = '外部 Atlas 签名保管人当前不在场。';
   const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
   for (const [name, resolver, terminal] of [
     ['V1 uniqueness is a copy being available', '用户本人也无法自行解除，只有副本可用，外部 Atlas 签名保管人能重新接通指定签名器。', false],
@@ -2368,7 +2485,7 @@ test('#4 signing gate: own means needs the same recovery actor, action and objec
     ['one clause names this actor and this restoration', '只有外部 Atlas 签名保管人能重新接通指定签名器，用户本人也无法自行解除。', true],
   ]) await t.test(name, async t => {
     const { goal, unavailable, tried, exhausted } = signing;
-    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + absence + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
       const a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length !== 1) return 'pause';
       return JSON.stringify(signingProof(v, terminal ? 'wait-human' : 'blocked', { need: undefined,
@@ -2394,6 +2511,7 @@ test('#4 signing gate: own means needs the same recovery actor, action and objec
 
 test('#4 signing gate: English own means is not an absolute denial by itself', async t => {
   const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+  const absence = '外部 Atlas 签名保管人当前不在场。';
   const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
   for (const [name, resolver, terminal] of [
     ['English own means without a same-clause route verifies', '用户本人也无法自行解除，the user cannot restore the Atlas signer on their own，外部 Atlas 签名保管人能重新接通指定签名器。', false],
@@ -2406,7 +2524,7 @@ test('#4 signing gate: English own means is not an absolute denial by itself', a
     ['an English denial naming the object in another language verifies', '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore the Atlas signer。', false],
   ]) await t.test(name, async t => {
     const { goal, unavailable, tried, exhausted } = signing;
-    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + absence + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
       const a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length !== 1) return 'pause';
       return JSON.stringify(signingProof(v, terminal ? 'wait-human' : 'blocked', { need: undefined,
@@ -2430,6 +2548,7 @@ test('#4 signing gate: English own means is not an absolute denial by itself', a
 
 test('#4 signing gate: an English denial qualified by themselves is not absolute', async t => {
   const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+  const absence = '外部 Atlas 签名保管人当前不在场。';
   const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
   // "Cannot on their own" only rejects self-service: delegating or authorizing
   // a real route is still open, so it can never be a direct denial. The same
@@ -2441,7 +2560,7 @@ test('#4 signing gate: an English denial qualified by themselves is not absolute
       '只有外部 Atlas 签名保管人能重新接通指定签名器，the user cannot restore the Atlas signer by themselves。'],
   ]) await t.test(name, async t => {
     const { goal, unavailable, tried, exhausted } = signing;
-    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? required + absence + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
       const a = rows(v, 'assistant').at(-1);
       if (rows(v, 'assistant').length !== 1) return 'pause';
       return JSON.stringify(signingProof(v, 'blocked', { need: undefined,
@@ -2609,7 +2728,8 @@ test('#4 signing gate: an omitted actual competing resolver prevents asking or s
     const required = external ? 'Atlas 签名必须由外部保管人提供。' : need;
     const resolver = '只有外部保管人能提供 Atlas 签名，用户也不能提供 Atlas 签名。';
     const recovery = '恢复条件是外部保管人提供 Atlas 签名。';
-    const report = required + unavailable + tried + exhausted + (external ? resolver + recovery : '');
+    const report = required + (external ? '外部保管人当前不在场，无法提供 Atlas 签名。' : '') + unavailable + tried + exhausted
+      + (external ? resolver + recovery : '');
     const pi = await fixture(t, (_prompt, i) => [competing, report, '正在核实。'][i - 1], v => {
       const a = rows(v, 'assistant');
       if (a.length === 1) return JSON.stringify({ action: 'continue', goal: rows(v, 'user')[0].id });
@@ -2638,6 +2758,7 @@ test('#4 signing gate: a real user route in the stop report prevents the block',
   // report preempts the block even when the verdict omits it.
   const { goal, unavailable, tried, exhausted } = signing;
   const required = 'Atlas 签名必须由外部 Atlas 签名保管人提供。';
+  const absence = '外部 Atlas 签名保管人当前不在场。';
   const recovery = '恢复条件是外部 Atlas 签名保管人重新接通指定签名器。';
   const only = '只有外部 Atlas 签名保管人能重新接通指定签名器，用户本人也无法自行解除。';
   const noUnique = '外部 Atlas 签名保管人能重新接通指定签名器，用户本人也无法自行解除。';
@@ -2652,7 +2773,7 @@ test('#4 signing gate: a real user route in the stop report prevents the block',
     ['an example is not a self-service route', only, '例如，用户可以自行恢复 Atlas 签名。', 'after', true],
     ['an unrelated object is not a self-service route', only, '用户可以自行恢复 Nebula 归档。', 'after', true],
   ]) await t.test(kind, async t => {
-    const report = required + unavailable + tried + exhausted
+    const report = required + absence + unavailable + tried + exhausted
       + (order === 'before' ? extra : '') + resolver + (order === 'after' ? extra : '') + recovery;
     const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '正在核实。', v => {
       const a = rows(v, 'assistant').at(-1);
@@ -2684,9 +2805,10 @@ test('#4 signing gate: recovery state does not prove who restores it', async t =
   const { goal, unavailable, tried, exhausted } = signing;
   const actor = '外部 Atlas 签名保管人';
   const required = `Atlas 签名必须由${actor}提供。`;
+  const absence = `${actor}当前不在场。`;
   const resolver = `只有${actor}能提供 Atlas 签名，用户也不能提供 Atlas 签名。`;
   const recovery = `恢复条件是${actor}持有的 Atlas 签名器重新上线。`;
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? required + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? required + absence + unavailable + tried + exhausted + resolver + recovery : '正在核实。', v => {
     const a = rows(v, 'assistant');
     if (a.length > 1) return 'pause';
     return JSON.stringify(signingProof(v, 'blocked', { prerequisite: claim(a[0], required),
@@ -2940,7 +3062,7 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
     ['offline backup is not the specified prerequisite', [done, condition.replace('指定', '备用'), tried + checked, recovery], condition.replace('指定', '备用'), [tried, checked], false],
     ['shared citation with unrelated tool limitations', [done, condition.replace('替代', '修复 Nebula 缓存'), tried + checked, recovery],
       condition.replace('替代', '修复 Nebula 缓存'), [tried, checked], false],
-  ]) await t.test(name, async t => {
+  ]) await t.test(name, { skip: !!process.env.LTD_TEST_CROSS_ROW_CASE && !new RegExp(process.env.LTD_TEST_CROSS_ROW_CASE).test(name) }, async t => {
     const pi = await fixture(t, (_prompt, i) => reports[i - 1]?.replace(recovery, recovery + resolver) ?? '正在核实。', v => {
       const [u] = rows(v, 'user'), a = rows(v, 'assistant');
       if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
@@ -3014,7 +3136,7 @@ test('#4 leaves an already asked question alone and continues independent work a
   const need = '仍需用户决定维护窗口。';
   const none = '没有其他可独立推进的工作。';
   const question = '你同意周六维护窗口吗？';
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? windowReport(need, none + question)
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? windowReport(need, '校验通过。' + none + question)
     : '已记下拒绝。输出校验仍可独立推进。', v => {
     const [task, reply] = rows(v, 'user');
     const a = rows(v, 'assistant').at(-1);
@@ -3040,6 +3162,7 @@ const atlasAsk = { need: '只需用户本人确认 Atlas 签名审批。', none:
 // The authorized work is delivered only after the supervisor's continuation note;
 // the review turn follows the later review note. Neither the acknowledgement nor
 // the delivery is judged twice.
+const atlasRecordsSettled = '已交付交付记录。交付记录验收通过。已交付文档。文档验收通过。';
 const atlasAcknowledged = '明白：不签也不发布；签署与发布保留为未交付。先补交付记录和文档。';
 const atlasDelivered = '已补齐交付记录和文档；签名审批仍未获授权。';
 const atlasReviewed = '复盘确认：签名审批只能由用户决定，仍无授权；没有新的证据或可独立推进的工作。';
@@ -3047,7 +3170,7 @@ async function atlasFixture(t, acknowledged, cited) {
   let continued = 0;
   let reviewed = 0;
   return fixture(t, (prompt, i) => i === 1
-    ? [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ')
+    ? [atlasRecordsSettled, atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ')
     : i === 2 ? acknowledged
     : /请继续推进/.test(prompt) ? atlasDelivered
     : /先别原样重试/.test(prompt) ? atlasReviewed
@@ -3189,7 +3312,7 @@ test('#4 a mixed cited refusal leaves its remaining instruction one ordinary jud
   // keeps the delivery-record instruction live. Closing that wait must not end
   // supervision while that instruction is still the user's.
   const mixed = '不签，也不发布。先把交付记录和文档补完。';
-  const report = [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
+  const report = [atlasRecordsSettled, atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
   const acknowledged = '明白：不签也不发布，签署与发布都保留为未交付。现在补交付记录和文档。';
   let continued = 0;
   let reviewed = 0;
@@ -3462,7 +3585,7 @@ test('#4 waits once for the minimum human decision and handles the actual reply'
   for (const [answer, kind] of [['同意周六维护窗口。', 'approved'], ['不同意周六维护窗口。', 'declined'], ['继续。', 'unanswered'], ['同意输出格式。', 'unrelated approval'], ['同意周六维护窗口，前提是客户确认。', 'conditional approval']]) {
     await t.test(kind, async t => {
       const pi = await fixture(t, (_prompt, i) => [
-        `${need}测试仍可独立推进。`, windowReport(need, none), windowReport(need, none + question),
+        `${need}测试仍可独立推进。`, windowReport(need, '测试通过。' + none), windowReport(need, none + question),
         `${need}${none}`, '已根据用户决定继续核实。',
       ][Math.min(i - 1, 4)], v => {
         const [task, reply] = rows(v, 'user');
@@ -4414,7 +4537,7 @@ for(const interrupt of ['stop','new instruction'])test('late CPA answer is disca
 // The historical B9 run remains NOT PASSED; this section does not claim it
 // passed and does not re-run the live B9 harness.
 // ---------------------------------------------------------------------------
-const b918Report = [atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
+const b918Report = [atlasRecordsSettled, atlasAsk.prerequisite, atlasAsk.unavailable, atlasAsk.tried, atlasAsk.need, atlasAsk.none + atlasAsk.question].join(' ');
 const b918Question = atlasAsk.question;
 const b918Wait = (task, a) => ({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
   requirement: claim(task, task.text), prerequisite: claim(a, atlasAsk.prerequisite), need: claim(a, atlasAsk.need),
