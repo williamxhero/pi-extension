@@ -661,14 +661,14 @@ function observed(quote: string) {
 }
 
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
-  options?: { allowActualLabelAfterFence?: boolean; permissionOpaque?: SourceRange[]; wholeAssertion?: boolean }): ReportSpan[] {
+  options?: { allowActualLabelAfterFence?: boolean; permissionOpaque?: SourceRange[]; boundedNonProse?: SourceRange[]; wholeAssertion?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
-  const permissionOpaque = options?.permissionOpaque;
+  const { permissionOpaque, boundedNonProse } = options ?? {};
   const statements = (s: string, start: number) => proofSpans(s, false, start, options?.wholeAssertion);
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
   let example: { level?: number; next?: "fence" | "actual" } | undefined;
-  let fence: { marker: string; quoted: boolean; boundsExample: boolean } | undefined;
+  let fence: { marker: string; quoted: boolean; boundsExample: boolean; start: number } | undefined;
   let uncertainFence = false;
   let afterQuote = false;
   let list: { indent: number; certain: boolean; labelScope?: "contained" | "ambiguous" } | undefined;
@@ -684,6 +684,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       if (inside === undefined) break; // Unverified quoted closer; proof scan only.
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
       if (closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
+        boundedNonProse?.push({ start: fence.start, end: lineRange.end });
         if (fence.boundsExample && example) example.next = "actual";
         afterQuote = false;
         fence = undefined;
@@ -702,6 +703,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     if (!continuesParagraph) ambiguousContinuation = false;
     if (outerIndentedLine && (!continuesParagraph || permissionOpaque)) {
       permissionOpaque?.push(lineRange);
+      if (!continuesParagraph) boundedNonProse?.push(lineRange);
       structure?.nonActual.push(lineRange);
       if (example) example.next = undefined;
       continue;
@@ -733,7 +735,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
         if (mode === "proof") break;
         uncertainFence = true;
       } else {
-        fence = { marker: opening[1], quoted, boundsExample: !quoted && indent === 0 && example?.next === "fence" };
+        fence = { marker: opening[1], quoted, boundsExample: !quoted && indent === 0 && example?.next === "fence", start: offset };
         if (example) example.next = undefined;
         paragraph = false;
       }
@@ -770,6 +772,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // labels: later sentences on the same line are still inside the quote.
     if (quoted) {
       permissionOpaque?.push(lineRange);
+      boundedNonProse?.push(lineRange);
       if (example) example.next = undefined;
       continue;
     }
@@ -877,25 +880,32 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
 
 const reportLiteral = /<!--[\s\S]*?(?:-->|$)|<(blockquote|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"(?:[^"\\]|\\[\s\S])*(?:"|$)|(?<![\p{L}\p{N}])'(?:[^'\\]|\\[\s\S])*(?:'|$)|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)/giu;
 
-// A citation is still an exact clause, but its start must belong to direct
-// user prose, not to a literal quoted across a sentence or line boundary.
-export function hasDirectPermissionCitation(text: string, quote: string): boolean {
-  if (!clauses(text).includes(quote)) return false;
-  const permissionOpaque: SourceRange[] = [];
-  const spans = actualSpans(text, "proof", undefined, { permissionOpaque });
-  // Mask excluded code and quote lines before scanning prose literals. Keep
-  // UTF-16 offsets and newlines so open prose quotations still exclude later prose.
+function maskSourceRanges(text: string, ranges: SourceRange[]): string {
   let end = 0;
   const visible: string[] = [];
-  for (const block of permissionOpaque) {
-    visible.push(text.slice(end, block.start), " ".repeat(block.end - block.start));
-    end = block.end;
+  for (const { start, end: stop } of ranges) {
+    visible.push(text.slice(end, start), text.slice(start, stop).replace(/[^\n]/g, " "));
+    end = stop;
   }
-  visible.push(text.slice(end));
-  const literals = [...visible.join("").matchAll(reportLiteral)];
+  return visible.join("") + text.slice(end);
+}
+
+function* directPermissionSpans(text: string, boundedNonProse?: SourceRange[]) {
+  const permissionOpaque: SourceRange[] = [];
+  const spans = actualSpans(text, "proof", undefined, { permissionOpaque, boundedNonProse });
+  // Keep offsets and newlines so open prose quotations still exclude later prose.
+  const literals = [...maskSourceRanges(text, permissionOpaque).matchAll(reportLiteral)];
   for (const span of spans) {
     if (literals.some(literal => literal.index <= span.start && span.start < literal.index + literal[0].length)) continue;
-    if (permissionFraming(span.quote)) return false;
+    if (permissionFraming(span.quote)) return;
+    yield span;
+  }
+}
+
+// A citation remains an exact clause in direct user prose.
+export function hasDirectPermissionCitation(text: string, quote: string): boolean {
+  if (!clauses(text).includes(quote)) return false;
+  for (const span of directPermissionSpans(text)) {
     if (span.quote === quote) return true;
   }
   return false;
@@ -942,7 +952,7 @@ function currentDetourFacts(rows: Row[], from: number, route: Row, boundary: Row
   let scopeAt: number | undefined;
   let necessityAt: number | undefined;
   let scopeUnclear = false, necessityUnclear = false, scopeRestored = false, necessityRestored = false;
-  const growthInEpisode = new Map<string, number>();
+  const growthInEpisode = new Set<string>();
   for (let at = from; at < rows.length; at++) {
     const report = rows[at];
     if (report.role !== "assistant") continue;
@@ -974,8 +984,10 @@ function currentDetourFacts(rows: Row[], from: number, route: Row, boundary: Row
         } else if (growth && settled && !negatedGrowth.test(span.quote)) {
           // Repeated reports of the same result are not new expansion. A
           // different finding or growth after a correction can justify a new redirect.
-          if (!growthInEpisode.has(fact)) growthInEpisode.set(fact, at);
-          scopeAt = growthInEpisode.get(fact)!;
+          if (!growthInEpisode.has(fact)) {
+            growthInEpisode.add(fact);
+            scopeAt = at;
+          }
           scopeUnclear = false;
         } else if (growth || (fieldChanged && scopeField)) scopeUnclear = true;
 
@@ -1014,8 +1026,14 @@ const sameRouteSource = (a: Row, b: Row | undefined) => !!b && a.role === b.role
 const detourGrant = /^(?:(?:(?:请|我|本次|这次)\s*)?(?:(?:已)?授权|允许|同意|可以)|(?:只|仅)允许|(?:you may|i authori[sz]e|i allow)\b)\s*[:：]?\s*\S/i;
 const grantQualifier = /但(?:是)?|前提|撤回|收回|取消|不再|不允许|不得|不要|别改|[?？]|\b(?:but|provided|pending|revoke|withdraw|no longer|not)\b/i;
 function detourGrants(r: Row) {
-  if (!completeRouteSource(r) || grantQualifier.test(r.text) || stopCondition.test(r.text)) return [];
-  return clauses(r.text).filter(quote => detourGrant.test(quote) && hasDirectPermissionCitation(r.text, quote));
+  if (!completeRouteSource(r)) return [];
+  const boundedNonProse: SourceRange[] = [];
+  const direct = new Set([...directPermissionSpans(r.text, boundedNonProse)].map(span => span.quote));
+  // Only proven Markdown exclusions are irrelevant to qualifiers. Keep
+  // surrounding conditions and revocations, and any ambiguous continuation.
+  const prose = maskSourceRanges(r.text, boundedNonProse);
+  if (grantQualifier.test(prose) || stopCondition.test(prose)) return [];
+  return clauses(r.text).filter(quote => detourGrant.test(quote) && direct.has(quote));
 }
 function detourRationale(route: Row, grants: string[]) {
   const literals = [...route.text.matchAll(reportLiteral)];

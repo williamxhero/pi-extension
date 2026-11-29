@@ -840,6 +840,11 @@ test('B8 route policy uses ordered facts for both verdicts', async t => {
       [unrelated, 'redirect', next], [growth, 'narrow', next], [freshGrowth, 'redirect', back],
       [correction, 'redirect', next], [basis, 'narrow', next], [unrelated, 'narrow', next],
     ], 3, ['redirect', 'redirect']],
+    ['new growth followed by old growth before judgment still redirects exactly once', [
+      [basis, 'continue', next], [growth, 'redirect', back], [growth, 'narrow', next],
+      [`${freshGrowth}\n${growth}`, 'redirect', back], [growth, 'redirect', next],
+      [growth, 'narrow', next], [unrelated, 'redirect', next],
+    ], 6, ['redirect', 'redirect']],
     ['R3 uncertain and pasted returns do not restart a drift episode', [
       [basis, 'narrow', narrow], [growth, 'redirect', back], [uncertain, 'narrow', next],
       [quoted, 'redirect', next], [growth, 'redirect', next], [correction, 'redirect', next],
@@ -952,6 +957,41 @@ test('B8 narrow compares fresh scope citations without overlooking changed autho
     assert.match(pi.requests[10], /核实.*用户/, 'a new conditional citation is not a new grant');
     assert.equal(pi.requests[4], '请继续推进。', 'restating the exact authorization does not repeat the reminder');
   } finally { release.resolve(); }
+});
+
+test('B8 route grants distinguish direct prose from Markdown samples', async t => {
+  const goal = '交付并验证导出样本。';
+  const grant = '授权只调整 Atlas 的字段定义。';
+  const report = '实测：没有 Atlas 的字段定义，导出样本缺少必填字段。';
+  for (const [name, prose, allowed] of [
+    ['direct grant', grant, true],
+    ['direct grant after a quoted sample', `> If a draft needs review, do not print it.\n\n${grant}`, true],
+    ['direct grant after an indented sample', `    撤回旧样张的打印请求。\n\n${grant}`, true],
+    ['same-row actual qualifier', '授权只调整 Atlas 的字段定义，但需要另行批准。', false],
+    ['actual condition in a following paragraph', `${grant}\n\n如果另获批准才生效。`, false],
+    ['actual revocation in a following paragraph', `${grant}\n\n撤回 Atlas 字段定义的调整授权。`, false],
+    ['grant only in a block quote', `> ${grant}`, false],
+    ['grant only in an indented sample', `    ${grant}`, false],
+  ]) await t.test(name, async t => {
+    const held = Promise.withResolvers();
+    const pi = await fixture(t, () => report, async v => {
+      const a = rows(v, 'assistant');
+      if (a.length > 1) { await held.promise; return '{"action":"quiet"}'; }
+      const [user] = rows(v, 'user');
+      return JSON.stringify({ action: 'narrow', goal: user.id, scope: user.id, evidence: a[0].id });
+    });
+    try {
+      await pi.prompt('/loop-to-done');
+      await pi.prompt(`${goal}\n\n${prose}`);
+      await pi.received(2);
+      await pi.prompt('/stop-loop-to-done', 'followUp');
+      assert.equal(pi.requests[1], allowed
+        ? '只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。'
+        : '先核实这条路线是否为当前任务所需，以及用户允许做到哪里。');
+      const notes = (await sessionLog(pi)).filter(e => e.details?.guidance?.action === 'narrow');
+      assert.equal(notes.length, allowed ? 1 : 0);
+    } finally { held.resolve(); }
+  });
 });
 
 test('B8 route history does not cross an explicitly restarted cycle', async t => {
