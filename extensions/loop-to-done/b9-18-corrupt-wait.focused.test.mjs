@@ -611,7 +611,7 @@ async function writeSessionAgent(root, port) {
   await writeFile(join(root, "settings.json"), JSON.stringify({ retry: { maxRetries: 1, baseDelayMs: 10 }, telemetry: false }));
 }
 
-async function startPersistedPi(root, sessionPath, controlsPath) {
+function spawnPersistedPi(root, sessionPath, controlsPath) {
   const args = ["--mode", "rpc", "--offline", "--no-extensions", "--no-skills", "--no-prompt-templates",
     "--no-context-files", "--no-mcp", "--no-tools", "--provider", "loopmock", "--model", "mock",
     "--extension", extension, "--extension", controlsPath, "--session", sessionPath];
@@ -654,13 +654,14 @@ async function startPersistedPi(root, sessionPath, controlsPath) {
     assert.equal(result.success, true, JSON.stringify(result));
     return result.data;
   }
-  const names = (await rpc("get_commands")).commands.map((entry) => entry.name);
-  assert.ok(names.includes("loop-to-done") && names.includes("test-reload"),
-    "the product and control commands are registered");
-  let done = false;
-  async function close() {
-    if (done) return;
-    done = true;
+  async function ready() {
+    const names = (await rpc("get_commands")).commands.map((entry) => entry.name);
+    assert.ok(names.includes("loop-to-done") && names.includes("test-reload"),
+      "the product and control commands are registered");
+  }
+  let cleanupConfirmed = false;
+  let closing;
+  async function closePi() {
     child.stdin.end();
     const timeout = () => delay(3_000, null, { ref: false });
     let exit = await Promise.race([closed, timeout()]);
@@ -679,11 +680,13 @@ async function startPersistedPi(root, sessionPath, controlsPath) {
         throw new Error(`Pi missed its orderly shutdown deadline\n${diagnostics(exit ?? undefined)}`, { cause: killError });
       }
     }
+    cleanupConfirmed = true;
     assert.deepEqual(exit, { code: 0, signal: null }, diagnostics(exit));
     assert.ifError(childError);
     assert.ifError(stdinError);
   }
-  return { child, events, rpc, waitFor, close };
+  return { child, events, rpc, waitFor, ready, close: () => closing ??= closePi(),
+    get cleanupConfirmed() { return cleanupConfirmed; } };
 }
 
 const corruptNoticeCount = (pi) => pi.events.filter((event) => event.type === "extension_ui_request"
@@ -725,7 +728,13 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
   let active;
   t.after(async () => {
     const failures = [];
-    if (active) { try { await active.close(); } catch (error) { failures.push(error); } active = undefined; }
+    if (active) {
+      try { await active.close(); } catch (error) {
+        failures.push(error);
+        // Keep teardown evidence even if the runner reports the startup failure first.
+        t.diagnostic(`${error.message}${error.cause ? `\n${error.cause}` : ""}`);
+      }
+    }
     try {
       const serverClosed = once(mock.server, "close");
       mock.server.close();
@@ -734,7 +743,13 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
         await serverClosed;
       }
     } catch (error) { failures.push(error); }
-    try { await rm(root, { recursive: true, force: true, maxRetries: 5 }); } catch (error) { failures.push(error); }
+    if (!active || active.cleanupConfirmed) {
+      try { await rm(root, { recursive: true, force: true, maxRetries: 5 }); } catch (error) { failures.push(error); }
+    } else {
+      const error = new Error(`Pi PID=${active.child.pid} cleanup unconfirmed; retained ${root}`);
+      t.diagnostic(error.message);
+      failures.push(error);
+    }
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "persisted-session cleanup failed", { cause: failures[0] });
   });
@@ -744,7 +759,9 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
   const corruptSha = sha256(sessionPath);
   await writeSessionAgent(root, mock.port);
 
-  active = await startPersistedPi(root, sessionPath, controlsPath);
+  // Own the child before any startup RPC/assertion can reject.
+  active = spawnPersistedPi(root, sessionPath, controlsPath);
+  await active.ready();
   await active.waitFor(() => corruptNoticeCount(active) >= 1, "the corrupt-load notice");
   assert.equal(lastResultStatus(active), CORRUPT_LABEL, "the corrupt load shows the distinct label");
   assert.equal(corruptNoticeCount(active), 1, "the corrupt episode warns once on load");
@@ -774,7 +791,8 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
   // from disk in a separate process. This is not claimed as a same-process reload.
   await writeFile(sessionPath, original);
   assert.equal(sha256(sessionPath), PERSISTED_SHA, "the repaired copy is byte-for-byte the original");
-  active = await startPersistedPi(root, sessionPath, controlsPath);
+  active = spawnPersistedPi(root, sessionPath, controlsPath);
+  await active.ready();
   await active.waitFor(() => lastResultStatus(active) === WAITING_LABEL, "the repaired quiet wait");
   await delay(100);
   assert.equal(corruptNoticeCount(active), 0, "a valid bound wait is not reported as corrupt");
