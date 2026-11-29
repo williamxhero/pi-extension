@@ -685,6 +685,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const continuesParagraph = outerIndentedLine && paragraph;
     if (!continuesParagraph) ambiguousContinuation = false;
     if (outerIndentedLine && (!continuesParagraph || permissionOpaque)) {
+      permissionOpaque?.push(lineRange);
       structure?.nonActual.push(lineRange);
       if (example) example.next = undefined;
       continue;
@@ -701,7 +702,10 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // quote. Don't interpret lazy continuations as evidence or section labels.
     const independentHeading = heading && (!list || indent < list.indent);
     const quoteContinuation = afterQuote && !quoted && !independentHeading && !opening;
-    if (mode === "proof" && quoteContinuation) continue;
+    if (mode === "proof" && quoteContinuation) {
+      permissionOpaque?.push(lineRange);
+      continue;
+    }
     afterQuote = quoted || quoteContinuation;
     // Quote delimiters never set the reading mode for unquoted findings.
     // For proof, retain only the simple quote/fence form; don't infer closure
@@ -749,6 +753,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // Exclude the entire explicitly quoted line, not just its prefix or
     // labels: later sentences on the same line are still inside the quote.
     if (quoted) {
+      permissionOpaque?.push(lineRange);
       if (example) example.next = undefined;
       continue;
     }
@@ -862,8 +867,8 @@ export function hasDirectPermissionCitation(text: string, quote: string): boolea
   if (!clauses(text).includes(quote)) return false;
   const permissionOpaque: SourceRange[] = [];
   const spans = actualSpans(text, "proof", undefined, { permissionOpaque });
-  // Block-level code owns its delimiters and body. Keep offsets and newlines
-  // so an actual unclosed prose quotation still excludes subsequent prose.
+  // Mask excluded code and quote lines before scanning prose literals. Keep
+  // UTF-16 offsets and newlines so open prose quotations still exclude later prose.
   let end = 0;
   const visible: string[] = [];
   for (const block of permissionOpaque) {
