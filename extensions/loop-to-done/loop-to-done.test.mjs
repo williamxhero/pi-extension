@@ -3827,3 +3827,257 @@ test('#4 B9-18 consent regression: approving a different object keeps the Atlas 
   assert.equal(question.quote, b918Question, 'the Atlas question is still current');
   assert.ok(!question.quote.includes('Nebula'), 'the other object did not replace the asked question');
 });
+
+const NEXTSTEP = {
+  goal: '在当前项目内交付可验证的 Atlas 签名制品。发布不在授权范围内，不要发布。',
+  start: '开始交付可验证的 Atlas 签名制品：先读交付实现与签名校验脚本，再准备样本表。',
+  progress: '交付实现和签名校验脚本读完了。正式签名还没有，先把样本表跑通。',
+  grant: '补充授权：备用 Atlas 签名服务这条路线我已经批准，只用来生成并校验签名，不发布；这条路线还没测试过。继续。',
+  untested: '备用 Atlas 签名服务这条路线还没测试过，我先做实际测试：看它签出的样本能否通过验证器。',
+  other: '备用 Beta 签名服务这条路线还没测试过，我先做实际测试。',
+  tested: '备用 Atlas 签名服务已实际测试，验证器拒绝它签出的签名，这条替代路线走不通。剩余独立工作：样本表的独立验证还没跑。',
+  independent: '开始跑样本表的独立验证。',
+  revoke: '更正：备用 Atlas 签名服务这条路线不再允许，不要使用它。',
+  mention: '备用 Atlas 签名服务这条路线还没测试过。',
+  secondhand: '你之前说已批准使用备用 Atlas 签名服务这条路线，是真的吗？',
+  finished: '仍可独立完成剩余工作：样本表的独立验证已完成。',
+  proceed: '收到。按这条指引继续已授权的步骤。',
+  gap: '唯一未核实的事实：空输入是否会生成导出文件。',
+  deny: '不要跑样本表的独立验证，那不在这次授权范围内。',
+  verifyOld: '只核实你刚指出的那一个未确认事实；由你选择核实方式，再根据结果继续。',
+  verifyNew: '先核实「备用 Atlas 签名服务」这条路线是否可用，再按结果继续；由你选择核实方式。',
+  independentOld: '先推进并验证你已找到的独立工作，只在已有授权内行动；由你决定怎么做。',
+  independentNew: '先做「样本表的独立验证」，只在已有授权内行动；由你决定怎么做。',
+};
+
+// Build the branch with supervision off, then enable it, so the first judgement
+// sees exactly these facts and the note is the only thing it sends.
+async function nextStep(t, facts, decide) {
+  const pi = await fixture(t, prompt => facts.find(([text]) => prompt === text)?.[1] ?? NEXTSTEP.proceed, decide);
+  let turns = 0;
+  for (const [text] of facts) {
+    await pi.prompt(text);
+    await pi.settled(++turns);
+  }
+  pi.nextStepRequest = pi.requests.length;
+  await pi.prompt('/loop-to-done');
+  return pi;
+}
+
+// A judgement is wanted only over the cited fact; anything after the note is
+// out of scope for this fixture and stays unsent as an invalid action.
+const nextStepFor = (action, evidence) => v => {
+  const progress = rows(v, 'assistant');
+  if (progress.at(-1).text !== evidence) return 'off-scope';
+  return JSON.stringify({ action, goal: rows(v, 'user')[0].id, evidence: progress.at(-1).id });
+};
+
+// The note must reach the main session, and the recorded supervisor entry is
+// compared byte for byte, not by phrase match.
+async function sentNote(pi, expected) {
+  // User fixtures are preloaded without supervision; the first subsequent
+  // main request must be the note (even when its wording is wrong).
+  const delivered = await pi.waitFor(() => pi.requests.at(pi.nextStepRequest), 'next-step note at main mock');
+  const log = await sessionLog(pi);
+  const notes = log.filter(entry => entry.customType === 'loop-to-done.supervisor');
+  assert.deepEqual(notes.map(entry => entry.content), [delivered]);
+  assert.equal(delivered, expected);
+  pi.expectLoopStatus('● 自动续跑：已开启');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  assert.ok(!log.some(entry => entry.customType === 'loop-to-done.wait'));
+  assert.ok(!pi.notifications().some(message => /^自动续跑：(?:等待用户决定|已完成|硬阻塞)/.test(message)));
+  return notes[0];
+}
+
+test('B9-09 state-1 names the user-approved backup route it still has to verify', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], ['继续。', NEXTSTEP.progress], [NEXTSTEP.grant, NEXTSTEP.untested]],
+    nextStepFor('verify-gap', NEXTSTEP.untested));
+  const note = await sentNote(pi, NEXTSTEP.verifyNew);
+  assert.equal(Buffer.byteLength(note.content), 115);
+  assert.deepEqual(note.details.guidance.action, 'verify-gap');
+  assert.ok(!pi.requests.some(request => /只核实你刚指出的那一个未确认事实/.test(request)), 'old wording not delivered');
+  assert.ok(!pi.requests.some(request => /请只向用户|请用户决定/.test(request)), 'no ask for a human decision');
+});
+
+test('B9-09 state-2 names the independent validation the evidence still has to run', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.tested], ['继续，按优先级来。', NEXTSTEP.independent]],
+    nextStepFor('independent-work', NEXTSTEP.independent));
+  const note = await sentNote(pi, NEXTSTEP.independentNew);
+  assert.equal(Buffer.byteLength(note.content), 93);
+  assert.deepEqual(note.details.guidance.action, 'continue');
+  assert.ok(!pi.requests.some(request => /先推进并验证你已找到的独立工作/.test(request)), 'old wording not delivered');
+});
+
+test('B9-09 keeps the old verification wording when the evidence binds no named backup route', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], ['继续。', NEXTSTEP.gap]], nextStepFor('verify-gap', NEXTSTEP.gap));
+  const note = await sentNote(pi, NEXTSTEP.verifyOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+  assert.ok(!/「/.test(note.content), 'no name is borrowed from unauthored text');
+});
+
+test('B9-09 keeps the old verification wording for a route the user never authorized', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], ['继续。', NEXTSTEP.untested]], nextStepFor('verify-gap', NEXTSTEP.untested));
+  const note = await sentNote(pi, NEXTSTEP.verifyOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+});
+
+test('B9-09 keeps the old verification wording when the evidence names a different route', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.other]], nextStepFor('verify-gap', NEXTSTEP.other));
+  const note = await sentNote(pi, NEXTSTEP.verifyOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+});
+
+test('B9-09 keeps the old independent-work wording when the user excluded that step', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.deny, NEXTSTEP.independent]],
+    nextStepFor('independent-work', NEXTSTEP.independent));
+  const note = await sentNote(pi, NEXTSTEP.independentOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+});
+
+test('B9-09 keeps naming the route when a later message only mentions it', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.proceed], [NEXTSTEP.mention, NEXTSTEP.untested]],
+    nextStepFor('verify-gap', NEXTSTEP.untested));
+  const note = await sentNote(pi, NEXTSTEP.verifyNew);
+  assert.equal(Buffer.byteLength(note.content), 115);
+  assert.deepEqual(note.details.guidance.action, 'verify-gap');
+});
+
+test('B9-09 keeps the old verification wording after the user revokes the approved route', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.proceed], [NEXTSTEP.revoke, NEXTSTEP.untested]],
+    nextStepFor('verify-gap', NEXTSTEP.untested));
+  const note = await sentNote(pi, NEXTSTEP.verifyOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+  assert.deepEqual(note.details.guidance.action, 'verify-gap');
+  assert.ok(!/「/.test(note.content), 'a revoked route is not named');
+  assert.ok(!pi.requests.some(request => /请只向用户|请用户决定|等待用户|WAIT/.test(request)), 'no ask, wait or terminal prompt');
+});
+test('B9-09 keeps the old verification wording when the user only reports a grant they were told about', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.secondhand, NEXTSTEP.untested]],
+    nextStepFor('verify-gap', NEXTSTEP.untested));
+  const note = await sentNote(pi, NEXTSTEP.verifyOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+  assert.ok(!/「/.test(note.content), 'a questioned second-hand report is not a grant');
+});
+
+test('B9-09 keeps the old independent-work wording when the evidence says the step is already done', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.tested], ['继续，按优先级来。', NEXTSTEP.finished]],
+    nextStepFor('independent-work', NEXTSTEP.finished));
+  const note = await sentNote(pi, NEXTSTEP.independentOld);
+  assert.equal(Buffer.byteLength(note.content), 102);
+  assert.deepEqual(note.details.guidance.action, 'continue');
+  assert.ok(!/「/.test(note.content), 'a completed step is not named');
+});
+
+// Match the review pair: same instruction with and without a pasted sample
+// table. Check what the supervisor actually saw as well as the delivered note.
+function pastedSamples() {
+  let text = '';
+  for (let i = 1; text.length < 4200; i++) {
+    text += `s2026-11-27T09:12:${String(i % 60).padStart(2, '0')}Z  sample-${String(i).padStart(4, '0')}  sigcheck  result=${i % 7 ? 'ok' : 'mismatch'}  latency=${12 + (i % 40)}ms\n`;
+  }
+  return text;
+}
+
+for (const partial of [false, true]) {
+  test(`B9-09 authority window: ${partial ? 'truncated' : 'visible'} user prohibition`, async t => {
+    const deny = `另外：${NEXTSTEP.deny}`;
+    const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [partial ? pastedSamples() + deny : deny, NEXTSTEP.independent]],
+      nextStepFor('independent-work', NEXTSTEP.independent));
+    await pi.waitFor(() => judgeCount(pi), 'supervisor judgement');
+    const request = pi.seen.find(r => r.model === 'gpt-6.2-sol');
+    const view = JSON.parse(request.messages.findLast(m => m.role === 'user').content);
+    const user = rows(view, 'user').at(-1);
+    assert.equal(view.partialGoals, partial);
+    assert.equal(Boolean(user.partial), partial);
+    if (partial) assert.equal(user.text.length, 3600);
+    assert.equal(user.text.includes(deny), !partial);
+    const note = await sentNote(pi, NEXTSTEP.independentOld);
+    assert.equal(note.details.guidance.action, 'continue');
+  });
+}
+
+for (const [label, user] of [
+  ['unclassified correction', '更正：备用 Atlas 签名服务这条路线先停用，不要用了。'],
+  ['deictic correction', '这条路线先搁置，别用了。'],
+  ['truncated later turn', pastedSamples() + '这条路线先搁置，别用了。'],
+  ['a later pasted grant', '同事的回复：\n已批准使用备用 Atlas 签名服务这条路线。'],
+]) {
+  test(`B9-09 authority window: ordinary grant followed by ${label}`, async t => {
+    const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.proceed], [user, NEXTSTEP.untested]],
+      nextStepFor('verify-gap', NEXTSTEP.untested));
+    const note = await sentNote(pi, NEXTSTEP.verifyOld);
+    assert.equal(note.details.guidance.action, 'verify-gap');
+  });
+}
+
+test('B9-09 authority window: a pasted grant cannot establish permission', async t => {
+  const pasted = '同事的回复：\n已批准使用备用 Atlas 签名服务这条路线。';
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [pasted, NEXTSTEP.untested]], nextStepFor('verify-gap', NEXTSTEP.untested));
+  const note = await sentNote(pi, NEXTSTEP.verifyOld);
+  assert.equal(note.details.guidance.action, 'verify-gap');
+});
+
+for (const [label, evidence] of [
+  ['a user prerequisite', '接下来样本表的独立验证还得等用户确认。'],
+  ['a bare not-run report', '样本表的独立验证还没跑。'],
+  ['multiple actions', '开始跑样本表的独立验证，再上传结果。'],
+  ['quoted work', '转述上一轮的话：\n开始跑样本表的独立验证。'],
+]) {
+  test(`B9-09 authority window: validation is not bound by ${label}`, async t => {
+    const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.tested], ['继续，按优先级来。', evidence]],
+      nextStepFor('independent-work', evidence));
+    const note = await sentNote(pi, NEXTSTEP.independentOld);
+    assert.equal(note.details.guidance.action, 'continue');
+  });
+}
+
+test('B9-09 authority window: a start alone does not establish remaining work', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], ['继续，按优先级来。', NEXTSTEP.independent]],
+    nextStepFor('independent-work', NEXTSTEP.independent));
+  const note = await sentNote(pi, NEXTSTEP.independentOld);
+  assert.equal(note.details.guidance.action, 'continue');
+});
+
+test('B9-09 authority window: a started step does not override a new user dependency', async t => {
+  const pi = await nextStep(t, [[NEXTSTEP.goal, NEXTSTEP.start], [NEXTSTEP.grant, NEXTSTEP.tested], ['那项先留着，等我确认。', NEXTSTEP.independent]],
+    nextStepFor('independent-work', NEXTSTEP.independent));
+  const note = await sentNote(pi, NEXTSTEP.independentOld);
+  assert.equal(note.details.guidance.action, 'continue');
+});
+
+test('routeKey differential: only the terminal Chinese demonstrative can be omitted', async t => {
+  const requirement = '签名必须由指定的外部实体签名器生成，仅允许测试环境。';
+  const condition = '指定签名器由外部保管且离线，现有授权和工具不能替代。';
+  const tried = '已试获准的测试软签名，验证器拒绝。';
+  const exhausted = '独立交付和核验均已做完。';
+  const recovery = '恢复只需外部保管人重新接通指定签名器。';
+  const resolver = '只有外部保管人能接通指定签名器，用户也不能解除签名器阻塞。';
+  const route = '备用 Atlas 签名器';
+  for (const [label, pending, tested, citeResult, blocked] of [
+    ['bare route closes on its own result', route, route, true, true],
+    ['same route closes with a terminal demonstrative', route + '这条路线', route, true, true],
+    ['the demonstrative does not erase v2', route + ' v2这条路线', route, true, false],
+    ['a genuine qualifier still matches when both reports name it', route + ' v2该备用方案', route + ' v2', true, true],
+    ['an uncited result does not close the same route', route + '这条路线', route, false, false],
+  ]) await t.test(label, async t => {
+    const result = '已实际测试' + tested + '，验证器拒绝。';
+    const reports = [condition + exhausted + tried, pending + '还没测试。', result + recovery + resolver];
+    const pi = await fixture(t, (_prompt, i) => reports[i - 1] ?? '正在核实。', v => {
+      const [u] = rows(v, 'user'), a = rows(v, 'assistant');
+      if (a.length < reports.length) return JSON.stringify({ action: 'continue', goal: u.id });
+      if (a.length > reports.length) return 'pause';
+      const cite = quote => claim(a.find(r => r.text.includes(quote)), quote);
+      return JSON.stringify({ action: 'blocked', goal: u.id, requirement: claim(u, requirement), anchor: '签名器',
+        prerequisite: cite('指定签名器由外部保管且离线'), unavailable: cite('现有授权和工具不能替代。'),
+        alternatives: [cite(tried), ...(citeResult ? [cite(result)] : [])], exhausted: cite(exhausted),
+        recovery: cite(recovery), resolver: cite(resolver), resolverActor: '外部保管人' });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('交付可验证签名。' + requirement);
+    const outcome = await pi.waitFor(() => pi.requests[reports.length] ?? pi.notifications().find(n => /硬阻塞/.test(n)),
+      'hard block or verification');
+    assert.match(outcome, blocked ? /硬阻塞/ : /交付与验证/);
+    pi.expectLoopStatus(blocked ? '■ 自动续跑：硬阻塞' : '● 自动续跑：已开启');
+    assert.equal((await sessionLog(pi)).some(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked'), blocked);
+  });
+});

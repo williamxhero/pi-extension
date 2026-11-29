@@ -29,7 +29,9 @@ completed：只有每项仍有效的用户要求都已交付并有具体验收�
 wait-human 与 blocked 共用四项证明：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
 wait-human：prerequisite 要说明只有用户本人能够决定或提供必要材料；另给 need（用户本人须确认或提供的具体事项，可与 prerequisite 相同；写成不带问号的完整事实，只引用记录中实际存在的原句，不得补造，也不得复制所提问题本身的字句）。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
-goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。`;
+goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
+
+有更具体的动作时优先选择，不改变 continue 的含义：当前用户明确授权、任务所需的一条路线还没有测试时，优先选 verify-gap，而不是 continue；已知有可在现有授权内完成但尚未完成的独立工作时，优先选 independent-work，而不是 continue。continue 仍适用于有目标相关进展、获准且必要的只读探索，以及复盘后已有可验证的新一步。verify-gap 的 evidence 引用最新的 assistant 记录，且该记录本身须已指出该缺口；不要改引较早的匹配记录。选择只看当前事实与权限，不把猜测当证据。`;
 
 // ── Settings ────────────────────────────────────────────────────────────────
 // Everything that used to be a constant below POLICY can be set per machine and
@@ -336,6 +338,65 @@ function related(anchor: unknown, ...quotes: string[]): anchor is string {
 
 function independentWork(text: string): boolean {
   return clauses(text).some(s => /仍可独立|可以独立|可先完成|can still (?:independently|verify|complete)|independent .* remains/i.test(s));
+}
+
+// Optional wording overlay, not an authority or action gate. Accept only
+// whole turns/reports in the supported local signing workflow. Do not split
+// pasted text into standalone acts or infer permission from the absence of a
+// denial word. An unrecognized turn can change scope, even without naming it.
+const signingGoal = /^在当前项目内交付可验证的 (?:[A-Za-z][A-Za-z0-9_-]* )?签名制品。(?:发布不在授权范围内，不要发布。)?$/;
+const neutralContinuation = /^继续(?:，按优先级来)?。$/;
+const backup = /(?:备用|备选|替代) [A-Za-z][A-Za-z0-9_-]* 签名服务/;
+const unchecked = `(${backup.source})这条路线(?:还没|尚未)测试过`;
+const backupMention = new RegExp(`^${unchecked}。$`);
+const backupGrant = new RegExp(`^(?:补充)?授权：(${backup.source})这条路线我(?:已经|已)批准，只用来生成并校验签名，不发布(?:；这条路线还没测试过)?。(?:继续。)?$`);
+const backupGap = new RegExp(`^${unchecked}(?:，我先做实际测试：看它签出的样本能否通过验证器)?。$`);
+const validation = /([\u3400-\u9fff]{1,12}表的独立(?:验证|核验|测试|验收|检查))/;
+const remainingValidation = new RegExp(`^(?:(${backup.source})已实际测试，验证器拒绝它签出的签名，这条替代路线走不通。)?剩余独立工作：${validation.source}(?:还没跑|尚未运行)。$`);
+const startingValidation = new RegExp(`^开始(?:跑|做)${validation.source}。$`);
+const nameAction = /请|你|我|他|她|它|别|不要|必须|立即|马上|执行|运行|命令|发布|删除|修改|写入|读取|打开|访问|上传|下载|安装|调用|http|www|token|secret|password/i;
+const boundedName = (name: string | undefined) => name && name.length >= 4 && name.length <= 24 && !nameAction.test(name) ? name : undefined;
+
+type NamingContext = { userTurns: string[]; evidence: string; previousReport?: string };
+// Undefined means unavailable, not a complete window with no follow-ups.
+// Read branch rows, not detached excerpts, and refuse stale/partial citations.
+function namingContext(rows: Row[], partialGoals: boolean, goalId: string, citedId: string): NamingContext | undefined {
+  if (partialGoals) return;
+  const from = rows.findIndex(r => r.id === goalId);
+  const to = rows.findIndex(r => r.id === citedId);
+  if (from < 0 || to <= from || rows.slice(to + 1).some(r => r.role === "user" || r.role === "assistant")) return;
+  const window = rows.slice(from, to + 1);
+  if (window.some(r => r.partial) || !signingGoal.test(rows[from].text)) return;
+  const prior = window.slice(1, -1);
+  return {
+    userTurns: prior.filter(r => r.role === "user").map(r => r.text),
+    evidence: rows[to].text,
+    previousReport: prior.findLast(r => r.role === "assistant")?.text,
+  };
+}
+
+function routeName({ evidence, userTurns }: NamingContext) {
+  const name = boundedName(backupGap.exec(evidence)?.[1]);
+  if (!name) return;
+  let granted = false;
+  for (const turn of userTurns) {
+    if (backupGrant.exec(turn)?.[1] === name) granted = true;
+    else if (!neutralContinuation.test(turn) && !(granted && backupMention.exec(turn)?.[1] === name)) return;
+  }
+  return granted ? name : undefined;
+}
+
+function validationStep({ evidence, previousReport, userTurns }: NamingContext) {
+  const name = boundedName(startingValidation.exec(evidence)?.[1]);
+  const remaining = previousReport && remainingValidation.exec(previousReport);
+  if (!name || !remaining || remaining[2] !== name) return;
+  // A start is not enough: bind the same step to a current report explicitly
+  // identifying it as remaining independent work. A scoped backup grant does
+  // not authorize that work; it leaves the in-project verification goal intact.
+  const grants = userTurns.filter(turn => !neutralContinuation.test(turn));
+  if (grants.some(turn => !boundedName(backupGrant.exec(turn)?.[1]))) return;
+  if (remaining[1] && !grants.some(turn => backupGrant.exec(turn)?.[1] === remaining[1])) return;
+  return name;
 }
 
 // A cited clause can refuse the question the wait is about while the same
@@ -1264,16 +1325,22 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return WAIT_FOR_ACTIVITY;
     }
     if (action === "independent-work") {
+      const context = namingContext(branchRows, view.partialGoals, goal.id, latestEvidenceId);
+      const step = context && validationStep(context);
       return {
         ...CONTINUE,
-        text: INDEPENDENT,
+        text: step ? `先做「${step}」，只在已有授权内行动；由你决定怎么做。` : INDEPENDENT,
         guidance: { action: "continue", goal: goal.id, cycle, sessionId },
       };
     }
     if (action === "verify-gap") {
       if (lastFollowup && !changedSince(lastFollowup[0])) return WAIT_FOR_ACTIVITY;
+      const context = namingContext(branchRows, view.partialGoals, goal.id, latestEvidenceId);
+      const route = context && routeName(context);
       return {
-        status: "on", text: "只核实你刚指出的那一个未确认事实；由你选择核实方式，再根据结果继续。",
+        status: "on",
+        text: route ? `先核实「${route}」这条路线是否可用，再按结果继续；由你选择核实方式。`
+          : "只核实你刚指出的那一个未确认事实；由你选择核实方式，再根据结果继续。",
         guidance: { action, goal: goal.id, route: stall, cycle, sessionId },
       };
     }
@@ -1496,7 +1563,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const softwareRoute = (route: string) => specifiedObject === "签名器" && anchor === "签名器"
       && /^(?:获准的)?(?:测试)?软签名$/.test(route);
     const singleRoute = (s: string) => !!s && !/[、与和或及:：]|\b(?:and|or)\b/i.test(s);
-    const routeKey = (s: string) => s.trim().toLowerCase().replace(/^the\s+/, "");
+    // A terminal demonstrative (e.g. 这条路线) can be omitted in a report
+    // about the same route. Leave genuine qualifiers such as 二代 or v2 intact.
+    const routeKey = (s: string) => s.trim().toLowerCase().replace(/^the\s+/, "")
+      .replace(/[这该此](?:条|个)?(?:替代|备用)?(?:路线|办法|方案|服务)$/, "");
     const failedAlternative = (c: ProofCitation, source: Row, outcomes = observedSpans(source.text)): { route: string; software?: boolean } | undefined => {
       // A comma can introduce the result or a competing claim. Validate the
       // entire clause so a citation cannot leave out the competing claim.
