@@ -14,7 +14,7 @@ const POLICY = `你是主会话的导师，不负责软件开发。用户决定�
 终止证据须来自实际报告，不用预期、示例或代码块。指定样例数量时，validation 引用一条完整的实测结果，把通过或匹配、数量及所要求的代表性都落实到同一个确切产物。若同一记录中有相关失败，只有原文明确报告该产物在另一次实际复验中通过才可消解；文字顺序、相似名称或自行标注的轮次都不够。不清楚就核实。等待时，response 引用最新用户整条答复；不能只摘取其中的同意语句，附加限制、变更或撤回时不得视为批准。
 continue：有目标相关进展或在做获准且必要的只读探索，不插入质疑。可给 goal（有效用户交付的记录 id）。
 ask-route：首次提议把重心转向旁路，必要性未明且未见独立交付或明确越界时，先问必要性；计划投入多轮不等于工作已经扩大。给 goal、evidence（近期 assistant 进展），可给 route（同一路线的稳定 assistant 记录 id）及 focus（evidence 中已出现的简短对象名，不写建议；不清楚就省略）。仅提到另一个项目不算漂移。
-narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、route（证明必要性的 assistant 记录 id）、scope（仍有效的用户授权记录 id）。边界和依据未变时沿用 route，不重新质疑；能回到原任务验证就回去。
+narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、scope（仍有效的用户授权记录 id）。如必要性不由 evidence 证明，另给 route（证明当前必要性的 assistant 记录 id）。边界和依据未变时沿用原引文，不重新质疑；能回到原任务验证就回去。
 redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
 review-stall：实质卡住（找不到下一步、反复失败且无新信息、说不清改动如何推进目标）。一次普通失败不算。给 goal、stall（能定位实际卡点的 assistant 记录 id）、evidence（最近 assistant 记录 id）。主会话局部梳理、自己选择下一步，不做全仓检查。已送达复盘的 stall 存在其 guidance.route 中：同一卡点必须沿用该 id，不能换一个失败记录就当作新卡点。只有实际卡点或证据实质有变且值得再复盘才给 change（在上次复盘之后、体现变化的 assistant 记录 id）；换说法或原样重试都不是新证据。
 rethink-stall：复盘后仍要原样重试或扩大旁路且没有新信息。给 goal、stall（对应已送达复盘的同一 id）、evidence（最近 assistant 记录 id）。同一卡点最多追问一次；如果只是重述卡住且无新线索就 quiet。
@@ -1582,12 +1582,31 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     });
     if (!goal || !acceptsGoal || goal.partial || !source || !before(goal.id, source.id) || !route || before(source.id, route.id)
       || (v.scope !== undefined && !boundary)
-      || (action === "narrow" && (!boundary || branchPartialGoals || source.partial || route.partial))
+      || (action === "narrow" && (!boundary || boundary.partial || !before(boundary.id, source.id)
+        || branchPartialGoals || source.partial || route.partial))
       || (action === "redirect" && v.limit !== undefined && !projectOnly && !excluded)) {
       return VERIFY_SCOPE;
     }
     const guidance: Guidance = { action, goal: goal.id, route: route.id, scope: boundary?.id, cycle, sessionId };
-    if (action === "narrow" && history.some(([, g]) => g.action === "narrow" && g.goal === guidance.goal && g.route === guidance.route && g.scope === guidance.scope)) return CONTINUE;
+    if (action === "narrow" && boundary) {
+      // IDs locate the original sources after resume; exact, complete text
+      // identifies the same basis and boundary even when cited in fresh rows.
+      // A redirect/new narrowing or a different user instruction breaks the sequence.
+      const previous = history.findLast(([, g]) => g.goal === goal.id
+        && (g.action === "narrow" || g.action === "ask-route" || g.action === "redirect"));
+      if (previous?.[1].action === "narrow") {
+        const [sent, last] = previous;
+        const sentAt = branchRows.findIndex(r => r.id === sent);
+        const matchesSource = (current: Row, old: Row | undefined) => !!old && !old.partial
+          && !current.text.includes("[redacted]") && current.text === old.text;
+        if (sentAt >= 0 && matchesSource(route, branchRows.find(r => r.id === last.route))
+          && matchesSource(boundary, branchRows.find(r => r.id === last.scope))) {
+          const changedAt = branchRows.findLastIndex(r => r.role === "user" && !matchesSource(boundary, r));
+          if (changedAt < sentAt) return CONTINUE;
+          if (changedAt > branchRows.findIndex(r => r.id === boundary.id)) return VERIFY_SCOPE;
+        }
+      }
+    }
     let text: string;
     if (action === "narrow") text = "只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。";
     else if (action === "ask-route") text = `${focus ? `「${focus}」这条路线` : "这条路线"}是完成当前任务所必需的吗？有没有更直接的办法？`;

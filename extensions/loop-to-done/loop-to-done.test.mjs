@@ -663,6 +663,102 @@ test('bounds an authorized detour once across resume, then redirects expanded wo
   assert.match(pi.requests[3], /先别扩大.*回到当前任务/);
 });
 
+test('B8 narrow deduplicates fresh reports with no route before and after resume', async t => {
+  for (const resume of [false, true]) await t.test(resume ? 'resumed session' : 'live session', async t => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const firstEvidence = new Set();
+    let held = false;
+    const pi = await fixture(t, () => '导出验收的实测结果表明：没有 Atlas 的最小接口，导出样本缺少必填字段。', async v => {
+      const [goal] = rows(v, 'user');
+      const progress = rows(v, 'assistant');
+      const evidence = progress.at(-1).id;
+      if (progress.length >= 3) { await release.promise; return '{"action":"quiet"}'; }
+      firstEvidence.add(evidence);
+      if (resume && progress.length === 2 && !held) { held = true; entered.resolve(); await release.promise; }
+      return JSON.stringify({ action: 'narrow', goal: goal.id, scope: goal.id, evidence });
+    });
+    try {
+      await pi.prompt('/loop-to-done');
+      await pi.prompt('交付并验证导出功能；授权仅调整 Atlas 的最小接口。');
+      await pi.received(2);
+      assert.match(pi.requests[1], /只做.*当前任务.*验证/);
+      if (resume) {
+        await Promise.race([entered.promise, delay(6_000, undefined, { ref: false }).then(() => assert.fail('no judgment before switching sessions'))]);
+        const { sessionFile } = await pi.rpc('get_state');
+        await pi.rpc('new_session');
+        await pi.rpc('switch_session', { sessionPath: sessionFile });
+        pi.expectLoopStatus('● 自动续跑：已开启');
+      }
+      await pi.received(3);
+      await pi.prompt('/stop-loop-to-done', 'followUp');
+      assert.equal(firstEvidence.size, 2, 'same source text comes from distinct assistant rows');
+      assert.equal(pi.requests[2], '请继续推进。', 'an unchanged detour with a fresh evidence row is not narrowed twice');
+    } finally { release.resolve(); }
+  });
+});
+
+test('B8 narrow treats changed route or rationale as new, including a return to an earlier route', async t => {
+  const original = '实测：没有 Atlas 的最小接口，导出样本缺少必填字段。';
+  const progress = [original, '实测：没有 Atlas 的最小接口，导出样本无法解码。',
+    '实测：没有 Orion 的最小接口，导出样本无法解码。', original];
+  const release = Promise.withResolvers();
+  const pi = await fixture(t, (_prompt, i) => progress[i - 1] ?? '回到导出验收。', async v => {
+    const [goal] = rows(v, 'user');
+    const reports = rows(v, 'assistant');
+    if (reports.length > progress.length) { await release.promise; return '{"action":"quiet"}'; }
+    return JSON.stringify({ action: 'narrow', goal: goal.id, scope: goal.id, evidence: reports.at(-1).id });
+  });
+  try {
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('交付并验证导出功能；授权按必需范围调整 Atlas 或 Orion 的最小接口。');
+    await pi.received(5);
+    await pi.prompt('/stop-loop-to-done', 'followUp');
+    for (const [i, note] of pi.requests.slice(1, 5).entries()) assert.match(note, /只做.*当前任务.*验证/, progress[i]);
+  } finally { release.resolve(); }
+});
+
+test('B8 narrow compares fresh scope citations without overlooking changed authorization', async t => {
+  const goal = '交付并验证导出功能。';
+  const grant = '授权仅调整 Atlas 的最小接口。';
+  const changed = '授权只调整 Atlas 最小接口中的字段定义。';
+  const revoked = '撤回 Atlas 字段定义的调整授权，只允许只读核验。';
+  const report = '实测：没有 Atlas 的字段定义，导出样本缺少必填字段。';
+  const release = Promise.withResolvers();
+  const seen = new Set();
+  const grants = [];
+  const pi = await fixture(t, () => report, async v => {
+    const users = rows(v, 'user');
+    const current = users.at(-1);
+    if (seen.has(current.id)) { await release.promise; return '{"action":"quiet"}'; }
+    seen.add(current.id);
+    // Even if the judge cites the previous grant after a new user instruction,
+    // the unchanged citation must not make the intervening instruction invisible.
+    const scope = current.text === revoked ? users.at(-2).id : current.id;
+    grants.push(scope);
+    return JSON.stringify({ action: 'narrow', goal: users[0].id, scope, evidence: rows(v, 'assistant').at(-1).id });
+  });
+  try {
+    await pi.prompt(goal);
+    await pi.settled(1);
+    await pi.prompt(grant);
+    await pi.settled(2);
+    await pi.prompt('/loop-to-done');
+    await pi.settled(3);
+    for (const [i, user] of [grant, changed, revoked].entries()) {
+      await pi.prompt(user);
+      await pi.settled(5 + i * 2);
+    }
+    await pi.prompt('/stop-loop-to-done');
+    assert.notEqual(grants[0], grants[1], 'the identical authorization was given a fresh row');
+    assert.equal(grants[2], grants[3], 'the last verdict deliberately cites a stale grant');
+    assert.match(pi.requests[2], /只做.*当前任务.*验证/);
+    assert.match(pi.requests[6], /只做.*当前任务.*验证/, 'the new, narrower authorization is not deduplicated');
+    assert.notEqual(pi.requests[8], '请继续推进。', 'a later revocation cannot be hidden by an unchanged citation');
+    assert.equal(pi.requests[4], '请继续推进。', 'restating the exact authorization does not repeat the reminder');
+  } finally { release.resolve(); }
+});
+
 test('restates a real project limit, but verifies an unproven limit', async t => {
   for (const userLimit of [true, false]) {
     await t.test(userLimit ? 'user imposed the limit' : 'assistant and local policy are not authorization', async t => {
