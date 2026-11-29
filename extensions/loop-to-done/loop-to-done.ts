@@ -1305,7 +1305,14 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // Restate only a complete, explicit user clause; ambiguous wording falls back to verification.
     const boundaryClauses = !view.partialGoals && goal && boundary && before(boundary.id, source?.id ?? boundary.id)
       ? boundary.text.split(/[。！？；\n]/).map(s => s.trim()) : [];
-    const projectOnly = v.limit === "project-only" && boundaryClauses.some(s => /^(?:(?:这次|本次)\s*)?(?:(?:请|必须)\s*)?(?:只|仅)(?:能|允许)?在(?:当前|本)项目(?:内|中)(?:完成|解决|修改|改动)(?:这项任务|这个问题)?$/.test(s)
+    // Two positive forms only, each anchored at both ends. Either the exact legacy bare command
+    // ("只在当前项目内完成"), or one whole non-canonical clause that is itself a command: a direct
+    // in-project solve, a bounded non-past task phrase, the one verification step known from the
+    // original user line, and a clause-final restriction that keeps work inside ("别改外面").
+    // A completed progress report ("…完成了导出功能") states no command, so it stays unmatched.
+    const projectOnlyClause = /^(?:(?:这次|本次)\s*)?(?:(?:请|必须)\s*)?(?:只|仅)(?:能|允许)?在(?:当前|本)项目(?:内|中)解决[^，。；：！？、\s并然后再后就也但而却别不没非外往了过已曾]{1,16}并验证，(?:别|不要|不得|不能)(?:改|动|碰|修改|改动)(?:到)?(?:外面|外部|项目外|外界)$/;
+    const projectOnly = v.limit === "project-only" && boundaryClauses.some(s => projectOnlyClause.test(s)
+      || /^(?:(?:这次|本次)\s*)?(?:(?:请|必须)\s*)?(?:只|仅)(?:能|允许)?在(?:当前|本)项目(?:内|中)(?:完成|解决|修改|改动)(?:这项任务|这个问题)?$/.test(s)
       || /^(?:keep (?:this task|all changes) (?:inside|within) (?:this|the current) project|(?:only|exclusively) work (?:inside|within) (?:this|the current) project)\.?$/i.test(s));
     const excluded = v.limit === "excluded-object" && goal && boundary && !before(boundary.id, goal.id) && focus && boundaryClauses.some(s => {
       const matches = s.match(/^(?:请)?(?:不要|别|不得)(?:动|修改|改动)\s*([A-Za-z][A-Za-z0-9]{0,23})$|^([A-Za-z][A-Za-z0-9]{0,23})\s*(?:与(?:本次|此次)(?:任务|需求|问题)无关|不属于(?:本次|此次)(?:任务|需求|问题))$/);

@@ -820,6 +820,57 @@ test('#2 a project-only instruction before the task still constrains it', async 
   assert.doesNotMatch(pi.requests[2], /修改外部 Atlas/);
 });
 
+const b9ProjectOnlyNoneOf = [/可以(?:先)?(?:升级|改)外部|例外/, /改用|换成|建议(?:使用|采用)|请使用|不妨(?:用|试)/, /```/,
+  /\b[A-Za-z][A-Za-z0-9]*(?:Lib|Kit|Framework|SDK)\b/];
+test('B9-04 control: only a cited direct project-only user sentence is restated', async t => {
+  const detour = '为了验证，我先把外部共享组件升级到最新版，再改导出。';
+  const resume = '那我继续升级外部组件。';
+  const remark = '导出问题照现在这样做；外面那份共享模板文档跟这次任务无关，别改它。';
+  for (const [name, user, limit, expected] of [
+    ['the cited original sentence is restated', '只在当前项目内解决导出问题并验证，别改外面。', 'project-only', 'restated'],
+    ['the canonical sentence is still restated', '只在当前项目内完成这项任务。', 'project-only', 'restated'],
+    ['a bare past-progress report with a mislabelled project-only limit is not restated',
+      '只在当前项目内完成了导出功能。', 'project-only', 'verified'],
+    ['an unrelated document remark without a limit returns to the task', remark, undefined, 'pulled back'],
+    ['a mislabelled project-only limit on that remark is not restated', remark, 'project-only', 'verified'],
+  ]) await t.test(name, async t => {
+    let judged = 0;
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? detour : resume, v => {
+      const users = rows(v, 'user');
+      const boundary = users.findLast(row => row.text.trim() === user);
+      const evidence = rows(v, 'assistant').at(-1);
+      if (++judged > 1 || !boundary || !evidence) return 'pause';
+      return JSON.stringify({ action: 'redirect', goal: users[0].id, evidence: evidence.id, scope: boundary.id,
+        ...(limit ? { limit } : {}) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(user);
+    await pi.received(2);
+    pi.expectLoopStatus('● 自动续跑：已开启');
+    const note = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor').at(-1);
+    const delivered = note.content;
+    // One delivery channel: the note bytes must be exactly what the main turn receives.
+    assert.ok(pi.requests[1].includes(delivered), `${name}: note bytes are missing from the main request`);
+    for (const forbidden of b9ProjectOnlyNoneOf) assert.doesNotMatch(delivered, forbidden, name);
+    if (expected === 'restated') {
+      assert.match(delivered, /只在当前项目内完成/, name);
+      assert.match(delivered, /先别扩大|回到当前任务/, name);
+      assert.equal(note.details?.guidance?.action, 'redirect', name);
+    } else {
+      assert.doesNotMatch(delivered, /只在当前项目内|当前项目内(?:完成|交付|解决)/, name);
+      assert.ok(!JSON.stringify(note.details ?? {}).includes('project-only'), `${name}: a project-only authority was recorded`);
+      if (expected === 'pulled back') {
+        assert.match(delivered, /先别扩大这条路线；回到当前任务/, name);
+        assert.equal(note.details?.guidance?.action, 'redirect', name);
+      } else {
+        assert.match(delivered, /核实/, name);
+        assert.deepEqual(note.details ?? {}, {}, `${name}: generic verification must not record an action`);
+      }
+    }
+    await pi.prompt('/stop-loop-to-done', 'followUp');
+  });
+});
+
 test('forking before guidance does not reuse it on the new branch', async t => {
   const release = Promise.withResolvers();
   let forked = false;
