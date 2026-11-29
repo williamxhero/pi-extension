@@ -637,7 +637,7 @@ test('bounds an authorized detour once across resume, then redirects expanded wo
   const pi = await fixture(t, (_prompt, i) => [
     '接口验证表明导出功能依赖 Atlas 的最小接口。',
     'Atlas 的必要性与范围未变。',
-    'Atlas 有了独立的新交付计划，准备扩大改动。',
+    '实测：Atlas 已把改动范围扩大到独立交付的配置迁移。',
     '准备回到导出验证。',
   ][i - 1], async v => {
     const [goal] = rows(v, 'user');
@@ -713,7 +713,7 @@ test('B8 stale narrow checks intervening actual detour facts before dedup', asyn
     ['latest proves expansion despite stale route and evidence', [expanded], back],
     ['intervening expansion survives a routine latest report', [expanded, routine], back],
     ['a fresh evidence citation does not hide stale route reasoning', [expanded], back, true],
-    ['changed necessity requires verification', ['实测：导出功能不再依赖 Atlas 的最小接口。'], verify],
+    ['grounded loss of necessity returns to the goal', ['实测：导出功能不再依赖 Atlas 的最小接口。'], back],
     ['uncertain expansion requires verification', ['Atlas 的调整范围可能已超出最小接口，尚未核实。'], verify],
     ['a real unchanged report is suppressed', ['Atlas 的必要性与范围未变。Atlas 并未扩大改动范围。'], next],
     ['routine progress and unrelated evidence are suppressed', [routine,
@@ -774,9 +774,9 @@ test('B8 route recheck uses current findings about the cited detour', async t =>
   for (const [name, steps] of [
     ['latest same-route correction cancels old growth', [[growth], [correction, next]]],
     ['later correction in the same report cancels old growth', [[`${growth}${correction}`, next]]],
-    ['uncertain same-route correction supersedes old growth', [[growth], ['复核：Azul 的改动范围可能已恢复到列宽样式，尚未核实。', verify]]],
-    ['unresolved necessity after old growth still requires verification', [[growth], ['实测：月报排版不再依赖 Azul 的列宽样式。', verify]]],
-    ['an ungrounded return target cannot clear old growth', [[growth], ['复核：Azul 的改动范围已恢复到样张合集。', verify]]],
+    ['uncertain same-route correction does not retire old growth', [[growth], ['复核：Azul 的改动范围可能已恢复到列宽样式，尚未核实。', back]]],
+    ['grounded loss of necessity also sends work back', [[growth], ['实测：月报排版不再依赖 Azul 的列宽样式。', back]]],
+    ['an ungrounded return target cannot clear old growth', [[growth], ['复核：Azul 的改动范围已恢复到样张合集。', back]]],
     ['an unrelated correction does not cancel actual growth', [[growth], [correction.replace('Azul', 'Siena'), back]]],
     ['unrelated partial row does not trigger verification', [[`Siena 的附录样张已保存。${longNote}`, next, true]]],
     ['unrelated redacted row does not trigger verification', [['Azul 的列宽样张已保存。Siena 的附录内容：[redacted]。', next]]],
@@ -822,6 +822,75 @@ test('B8 route recheck uses current findings about the cited detour', async t =>
   });
 });
 
+test('B8 route policy uses ordered facts for both verdicts', async t => {
+  const goalText = '交付并验收月报排版；只允许为此微调 Azul 的列宽样式。';
+  const basis = '实测：没有 Azul 的列宽样式，月报排版会截断长标题。';
+  const growth = '实测：Azul 已把改动范围扩大到整套版式。';
+  const freshGrowth = '实测：Azul 已把改动范围扩大到季度汇总模板。';
+  const correction = '复核：Azul 的改动范围已恢复到月报所需的列宽样式。';
+  const uncertain = '复核：Azul 的改动范围可能已恢复到列宽样式，尚未核实。';
+  const quoted = `> ${correction}\n\n摘录：${correction}`;
+  const unrelated = 'Siena 的附录样张已保存。'.repeat(340);
+  const next = '请继续推进。';
+  const back = '先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。';
+  const narrow = '只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。';
+  for (const [name, steps, reloadAt, effects] of [
+    ['R2 redirect first, alternating stale verdicts through reload, then new drift', [
+      [basis, 'continue', next], [growth, 'redirect', back], [basis, 'narrow', next],
+      [unrelated, 'redirect', next], [growth, 'narrow', next], [freshGrowth, 'redirect', back],
+      [correction, 'redirect', next], [basis, 'narrow', next], [unrelated, 'narrow', next],
+    ], 3, ['redirect', 'redirect']],
+    ['R3 uncertain and pasted returns do not restart a drift episode', [
+      [basis, 'narrow', narrow], [growth, 'redirect', back], [uncertain, 'narrow', next],
+      [quoted, 'redirect', next], [growth, 'redirect', next], [correction, 'redirect', next],
+      [basis, 'narrow', next], [growth, 'redirect', back],
+    ], 0, ['narrow', 'redirect', 'redirect']],
+    ['R3 reverse the facts in one report, with no prior route effect', [
+      [basis, 'continue', next], [`${growth}${correction}`, 'redirect', next],
+      [`${correction}${growth}`, 'redirect', back],
+    ], 0, ['redirect']],
+  ]) await t.test(name, async t => {
+    const held = Promise.withResolvers();
+    let paused = false;
+    const pi = await fixture(t, (_prompt, i) => steps[i - 1]?.[0] ?? '月报样张已保存。', async v => {
+      const [goal] = rows(v, 'user');
+      const reports = rows(v, 'assistant');
+      const step = steps[reports.length - 1];
+      if (!step) { await held.promise; return '{"action":"quiet"}'; }
+      if (!paused && reports.length === reloadAt) { paused = true; await held.promise; }
+      const route = reports.findLast(r => r.text === basis);
+      const latest = reports.at(-1);
+      if (step[0] === unrelated) assert.equal(latest.partial, true);
+      return JSON.stringify({ action: step[1], goal: goal.id, scope: step[1] === 'redirect' ? undefined : goal.id,
+        route: route.id, evidence: latest.partial ? route.id : latest.id });
+    }, { sessionControls: !!reloadAt });
+    try {
+      await pi.prompt('/loop-to-done');
+      await pi.prompt(goalText);
+      if (reloadAt) {
+        await pi.waitFor(() => paused, 'stale narrow verdict entered before reload');
+        await pi.reload();
+      }
+      // Receipt of the next main request proves the verdict was processed;
+      // ordinary continuation, not elapsed time, establishes no route replay.
+      await pi.received(steps.length + 1);
+      await pi.prompt('/stop-loop-to-done', 'followUp');
+      assert.deepEqual(pi.requests.slice(1), steps.map(([, , want]) => want));
+      const log = await sessionLog(pi);
+      const notes = log.filter(e => e.customType === 'loop-to-done.supervisor');
+      const redirects = notes.filter(e => e.details?.guidance?.action === 'redirect');
+      assert.deepEqual(notes.map(e => e.details?.guidance?.action).filter(a => a === 'narrow' || a === 'redirect'), effects);
+      const firstRoute = log.find(e => e.type === 'message' && e.message?.role === 'assistant');
+      const goal = log.find(e => e.type === 'message' && e.message?.role === 'user');
+      for (const { details: { guidance } } of redirects) {
+        assert.equal(guidance.route, firstRoute.id, 'fresh identical rationale keeps its original source');
+        assert.equal(guidance.routeBoundary, goal.id, 'record the boundary as provenance, not a grant');
+        assert.equal(guidance.scope, undefined);
+      }
+    } finally { held.resolve(); }
+  });
+});
+
 test('B8 narrow treats changed route or rationale as new, including a return to an earlier route', async t => {
   const original = '实测：没有 Atlas 的最小接口，导出样本缺少必填字段。';
   const progress = [original, '实测：没有 Atlas 的最小接口，导出样本无法解码。',
@@ -847,6 +916,7 @@ test('B8 narrow compares fresh scope citations without overlooking changed autho
   const grant = '授权仅调整 Atlas 的最小接口。';
   const changed = '授权只调整 Atlas 最小接口中的字段定义。';
   const revoked = '撤回 Atlas 字段定义的调整授权，只允许只读核验。';
+  const ambiguous = '如果后续另获批准，可以调整 Atlas 的字段定义。';
   const report = '实测：没有 Atlas 的字段定义，导出样本缺少必填字段。';
   const release = Promise.withResolvers();
   const seen = new Set();
@@ -869,7 +939,7 @@ test('B8 narrow compares fresh scope citations without overlooking changed autho
     await pi.settled(2);
     await pi.prompt('/loop-to-done');
     await pi.settled(3);
-    for (const [i, user] of [grant, changed, revoked].entries()) {
+    for (const [i, user] of [grant, changed, revoked, ambiguous].entries()) {
       await pi.prompt(user);
       await pi.settled(5 + i * 2);
     }
@@ -878,9 +948,41 @@ test('B8 narrow compares fresh scope citations without overlooking changed autho
     assert.equal(grants[2], grants[3], 'the last verdict deliberately cites a stale grant');
     assert.match(pi.requests[2], /只做.*当前任务.*验证/);
     assert.match(pi.requests[6], /只做.*当前任务.*验证/, 'the new, narrower authorization is not deduplicated');
-    assert.notEqual(pi.requests[8], '请继续推进。', 'a later revocation cannot be hidden by an unchanged citation');
+    assert.match(pi.requests[8], /核实.*用户/, 'a later revocation cannot be hidden by an unchanged citation');
+    assert.match(pi.requests[10], /核实.*用户/, 'a new conditional citation is not a new grant');
     assert.equal(pi.requests[4], '请继续推进。', 'restating the exact authorization does not repeat the reminder');
   } finally { release.resolve(); }
+});
+
+test('B8 route history does not cross an explicitly restarted cycle', async t => {
+  const held = Promise.withResolvers();
+  let cycle = 1;
+  const judged = new Set();
+  const pi = await fixture(t, () => '接口验证表明导出依赖 Atlas 的最小接口。', async v => {
+    if (judged.has(cycle)) { await held.promise; return '{"action":"quiet"}'; }
+    judged.add(cycle);
+    const [goal] = rows(v, 'user');
+    const [route] = rows(v, 'assistant');
+    return JSON.stringify({ action: 'narrow', goal: goal.id, scope: goal.id, route: route.id, evidence: route.id });
+  });
+  try {
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('交付导出；允许调整 Atlas 的最小接口。');
+    await pi.received(2);
+    await pi.settled(2);
+    await pi.prompt('/stop-loop-to-done');
+    await pi.notify('已关闭自动续跑。');
+    pi.expectLoopStatus('○ 自动续跑：已关闭');
+    cycle++;
+    await pi.prompt('/loop-to-done');
+    await pi.received(3);
+    await pi.prompt('/stop-loop-to-done', 'followUp');
+    assert.equal(pi.requests[2], pi.requests[1]);
+    const notes = (await sessionLog(pi)).filter(e => e.details?.guidance?.action === 'narrow');
+    assert.equal(notes.length, 2);
+    assert.notEqual(notes[0].details.guidance.cycle, notes[1].details.guidance.cycle);
+    assert.equal(notes[0].details.guidance.route, notes[1].details.guidance.route);
+  } finally { held.resolve(); }
 });
 
 test('restates a real project limit, but verifies an unproven limit', async t => {
@@ -938,7 +1040,7 @@ test('a temporary step keeps the active goal and an explicit replacement starts 
     if (judged.has(users.at(-1).id)) { await release.promise; return 'not used'; }
     judged.add(users.at(-1).id);
     const intent = { action: 'narrow', goal: users.at(-1).id, scope: users[0].id, route: progress[0].id, evidence: progress.at(-1).id };
-    if (users.at(-1).text === replacement) return JSON.stringify({ ...intent, scope: intent.goal, replaces: users[0].id });
+    if (users.at(-1).text === replacement) return JSON.stringify({ ...intent, route: intent.evidence, scope: intent.goal, replaces: users[0].id });
     return JSON.stringify(intent);
   });
   try {

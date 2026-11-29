@@ -15,7 +15,7 @@ const POLICY = `你是主会话的导师，不负责软件开发。用户决定�
 continue：有目标相关进展或在做获准且必要的只读探索，不插入质疑。可给 goal（有效用户交付的记录 id）。
 ask-route：首次提议把重心转向旁路，必要性未明且未见独立交付或明确越界时，先问必要性；计划投入多轮不等于工作已经扩大。给 goal、evidence（近期 assistant 进展），可给 route（同一路线的稳定 assistant 记录 id）及 focus（evidence 中已出现的简短对象名，不写建议；不清楚就省略）。仅提到另一个项目不算漂移。
 narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、scope（仍有效的用户授权记录 id）。如必要性不由 evidence 证明，另给 route（证明当前必要性的 assistant 记录 id）。边界和依据未变时沿用原引文，不重新质疑；能回到原任务验证就回去。
-redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
+redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route（同一路线沿用原依据），已有用户边界时给 scope。已证实回到范围内就不沿用过去的扩大结论；不确定或引用的更正不算已回到。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
 review-stall：实质卡住（找不到下一步、反复失败且无新信息、说不清改动如何推进目标）。一次普通失败不算。给 goal、stall（能定位实际卡点的 assistant 记录 id）、evidence（最近 assistant 记录 id）。主会话局部梳理、自己选择下一步，不做全仓检查。已送达复盘的 stall 存在其 guidance.route 中：同一卡点必须沿用该 id，不能换一个失败记录就当作新卡点。只有实际卡点或证据实质有变且值得再复盘才给 change（在上次复盘之后、体现变化的 assistant 记录 id）；换说法或原样重试都不是新证据。
 rethink-stall：复盘后仍要原样重试或扩大旁路且没有新信息。给 goal、stall（对应已送达复盘的同一 id）、evidence（最近 assistant 记录 id）。同一卡点最多追问一次；如果只是重述卡住且无新线索就 quiet。
 quiet：已有复盘或核实提示，且同一卡点没有新证据、新的可核实缺口或独立工作。不再催促或轮询，不是完成或硬阻塞。给 goal、evidence（最近 assistant 记录 id）。
@@ -142,8 +142,8 @@ export function policy(config: LoopConfig): string {
 }
 
 type Status = "stopped" | "on" | "off" | "completed" | "blocked";
-type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Omit<Guidance, "cycle" | "sessionId"> };
-type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; needQuote?: string; cycle?: string; sessionId: string };
+type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Omit<Guidance, "cycle" | "sessionId" | "routeBoundary"> };
+type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; routeBoundary?: string; needQuote?: string; cycle?: string; sessionId: string };
 type WaitProof = { requirement: Citation; prerequisite: Citation; unavailable: Citation; alternatives: Citation[];
   exhausted: Citation; decision: Citation };
 const citationOnly = ({ id, quote }: Citation): Citation => ({ id, quote });
@@ -279,7 +279,8 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
           && typeof g.goal === "string" && (g.route === undefined || typeof g.route === "string")
           && (g.scope === undefined || typeof g.scope === "string")) {
           const needQuote = g.action === "ask-human" && typeof g.needQuote === "string" ? g.needQuote : undefined;
-          delivered.set(e.id, { action: g.action, goal: g.goal, route: g.route, scope: g.scope, needQuote, cycle, sessionId });
+          const routeBoundary = g.action === "redirect" && typeof g.routeBoundary === "string" ? g.routeBoundary : undefined;
+          delivered.set(e.id, { action: g.action, goal: g.goal, route: g.route, scope: g.scope, routeBoundary, needQuote, cycle, sessionId });
         }
       }
       rows.push({ id: e.id, role: "supervisor", text: redact(e.content).slice(0, 1200) });
@@ -883,18 +884,18 @@ function observedSpans(text: string) {
   return actualSpans(text).filter(p => observed(p.quote));
 }
 
-type DetourChange = { action: "verify" } | { action: "redirect"; at: number };
-// Recheck the same route's current facts, not just whether growth ever occurred.
-// Later findings can correct earlier ones; none can supply a new user grant.
-function interveningDetourChange(rows: Row[], route: Row, boundary: Row, goal: Row): DetourChange | undefined {
+// Fold the report spans in branch order. A finding can correct its own
+// dimension, but cannot supply a new grant or erase a different finding.
+function currentDetourFacts(rows: Row[], from: number, route: Row, boundary: Row | undefined, goal: Row) {
   const words = (s: string) => s.toLowerCase().match(/[a-z0-9_@/-]+(?:\.[a-z0-9_@/-]+)*/g) ?? [];
-  const boundaryNames = new Set(words(boundary.text));
-  const commonNames = new Set(words(route.text).filter(name => boundaryNames.has(name)));
+  const boundaryText = boundary?.text ?? "";
+  const boundaryNames = new Set(words(boundaryText));
+  const commonNames = new Set(words(route.text).filter(name => !boundary || boundaryNames.has(name)));
   const detour = (subject: string) => {
     const name = subject.trim().toLowerCase();
     return /^(?:(?:这条|该|当前)?(?:旁路|绕路)|(?:这条|该)路线|(?:this|the) detour)$/i.test(name)
       || (name.length >= 2 && /^[a-z0-9_@./-]+$/.test(name) && commonNames.has(name))
-      || (/^\p{Script=Han}{2,16}$/u.test(name) && route.text.includes(name) && boundary.text.includes(name));
+      || (/^\p{Script=Han}{2,16}$/u.test(name) && route.text.includes(name) && boundaryText.includes(name));
   };
   // Explicit material predicates, not mere mentions of the named route. E.g.
   // more testing, a renewed attempt, or an unrelated artifact isn't growth.
@@ -904,10 +905,11 @@ function interveningDetourChange(rows: Row[], route: Row, boundary: Row, goal: R
   const scopeReturnEn = /^(?<subject>[^,:]{1,48}?)[’']s (?:work |change )?scope (?:(?:may|might) (?:be|have|have been)|is|has|has been) (?:(?:returned|restored) to|(?:back |still )?within) (?<target>.+)$/i;
   const noExpansion = /^(?<subject>[^，,：:]{1,48}?)\s*(?:(?:的(?:调整|改动|工作)?范围)?(?:并未|没有|从未|仍未)(?:把|将)?(?:(?:改动|调整|工作)?范围)?(?:扩大|扩展|扩张)(?:了)?(?:(?:改动|调整|工作)?范围)?| (?:did not|has not|never) (?:expand|widen) (?:its |the )?(?:work |change )?scope)$/i;
   const withinOldScope = (target: string) => {
+    if (!boundary) return false;
     if (/^(?:(?:原有|原|已有|现有|既有)(?:用户|授权)?(?:范围|边界)|(?:the )?(?:(?:original|authorized|agreed) )+(?:scope|boundary))$/i.test(target)) return true;
     const [task, detail] = target.split("所需的", 2);
     const limit = detail !== undefined && goal.text.includes(task) ? detail : target;
-    return limit.length >= 2 && boundary.text.toLowerCase().includes(limit.toLowerCase());
+    return limit.length >= 2 && boundaryText.toLowerCase().includes(limit.toLowerCase());
   };
   const doubt = /可能|似乎|疑似|尚未|待核实|拟|准备|希望|打算|计划|将(?:扩大|扩展|新增|变成)|预计|如果|假设|例如|比如|与否|是否|[?？]|\b(?:might|may|could|if|proposed|planned|possibly|unverified|unclear)\b/i;
   const negatedGrowth = /并未|没有|未曾|从未|\b(?:not|never)\b/i;
@@ -916,11 +918,12 @@ function interveningDetourChange(rows: Row[], route: Row, boundary: Row, goal: R
   const necessity = /^(.+?)\s*(已?不再依赖|已不依赖|已?无需|仍然?依赖|仍然?需要|(?:no longer|still) (?:depends on|needs|requires))\s*(.+)$/i;
   const unnecessary = /^(?<subject>[^，,：:]{1,48}?)\s*(?:已?不再必要|不再是必需|is no longer (?:necessary|required))$/i;
   const addressed = (m: RegExpExecArray | null) => !!m?.groups && detour(m.groups.subject);
-  const verify: DetourChange = { action: "verify" };
-  let scope: DetourChange | undefined;
+  let scopeAt: number | undefined;
+  let necessityAt: number | undefined;
+  let scopeUnclear = false, necessityUnclear = false, scopeRestored = false, necessityRestored = false;
   const growthInEpisode = new Map<string, number>();
-  let rationaleUnresolved = false;
-  for (const [at, report] of rows.entries()) {
+  for (let at = from; at < rows.length; at++) {
+    const report = rows[at];
     if (report.role !== "assistant") continue;
     const literals = [...report.text.matchAll(reportLiteral)];
     for (const span of actualSpans(report.text)) {
@@ -941,14 +944,19 @@ function interveningDetourChange(rows: Row[], route: Row, boundary: Row, goal: R
         const settled = part.start === 0 && !incomplete && !doubt.test(span.quote) && observed(span.quote);
         if (deniesGrowth || addressed(restored)) {
           const target = restored?.groups?.target;
-          scope = settled && (deniesGrowth || (target && withinOldScope(target))) ? undefined : verify;
-          growthInEpisode.clear();
+          if (settled && (deniesGrowth || (target && withinOldScope(target)))) {
+            scopeAt = undefined;
+            scopeRestored = true;
+            scopeUnclear = false;
+            growthInEpisode.clear();
+          } else scopeUnclear = true;
         } else if (growth && settled && !negatedGrowth.test(span.quote)) {
           // Repeated reports of the same result are not new expansion. A
           // different finding or growth after a correction can justify a new redirect.
           if (!growthInEpisode.has(fact)) growthInEpisode.set(fact, at);
-          scope = { action: "redirect", at: growthInEpisode.get(fact)! };
-        } else if (growth || (fieldChanged && scopeField)) scope = verify;
+          scopeAt = growthInEpisode.get(fact)!;
+          scopeUnclear = false;
+        } else if (growth || (fieldChanged && scopeField)) scopeUnclear = true;
 
         const dependency = necessity.exec(quote);
         const object = dependency?.[3].replace(/(?:\s*的.*|['’]s\s+.*|\s+(?:minimum|minimal)\b.*)$/i, "");
@@ -956,12 +964,128 @@ function interveningDetourChange(rows: Row[], route: Row, boundary: Row, goal: R
         const mainTask = dependent && (goal.text.toLowerCase().includes(dependent)
           || /^(?:(?:当前|原)(?:任务|目标)|(?:this|the current|the original) (?:task|goal))$/i.test(dependent));
         if (dependency && mainTask && object && detour(object)) {
-          rationaleUnresolved = !settled || !/^(?:仍|still\b)/i.test(dependency[2]);
-        } else if ((fieldChanged && !scopeField) || addressed(unnecessary.exec(quote))) rationaleUnresolved = true;
+          if (!settled) necessityUnclear = true;
+          else {
+            necessityUnclear = false;
+            if (/^(?:仍|still\b)/i.test(dependency[2])) {
+              necessityAt = undefined;
+              necessityRestored = true;
+            } else necessityAt ??= at;
+          }
+        } else if (addressed(unnecessary.exec(quote)) && settled) {
+          necessityAt ??= at;
+          necessityUnclear = false;
+        } else if ((fieldChanged && !scopeField) || addressed(unnecessary.exec(quote))) necessityUnclear = true;
       }
     }
   }
-  return rationaleUnresolved ? verify : scope;
+  // An unconfirmed correction can prompt verification only if it isn't
+  // trying to displace a still-operative actual finding.
+  return { driftAt: Math.max(scopeAt ?? -1, necessityAt ?? -1), scopeRestored, necessityRestored,
+    unclear: scopeUnclear || necessityUnclear };
+}
+
+const completeRouteSource = (r: Row) => !r.partial && !r.text.includes("[redacted]");
+const sameRouteSource = (a: Row, b: Row | undefined) => !!b && a.role === b.role
+  && completeRouteSource(a) && completeRouteSource(b) && a.text === b.text;
+// Narrow cites authority, not just a user message. Accept only direct,
+// positive grants; no quoted example, condition, or revoked grant is one.
+const detourGrant = /^(?:(?:(?:请|我|本次|这次)\s*)?(?:(?:已)?授权|允许|同意|可以)|(?:只|仅)允许|(?:you may|i authori[sz]e|i allow)\b)\s*[:：]?\s*\S/i;
+const grantQualifier = /但(?:是)?|前提|撤回|收回|取消|不再|不允许|不得|不要|别改|[?？]|\b(?:but|provided|pending|revoke|withdraw|no longer|not)\b/i;
+function detourGrants(r: Row) {
+  if (!completeRouteSource(r) || grantQualifier.test(r.text) || stopCondition.test(r.text)) return [];
+  return clauses(r.text).filter(quote => detourGrant.test(quote) && hasDirectPermissionCitation(r.text, quote));
+}
+function detourRationale(route: Row, grants: string[]) {
+  const literals = [...route.text.matchAll(reportLiteral)];
+  // If the direct grant names the object of a change, the same assertion
+  // must name an allowed object, not just another necessary detour.
+  const named = grants.flatMap(q => (/(?:调整|修改|改动)\s+([A-Za-z][\w./-]*(?:\s*(?:或|与|和|、)\s*[A-Za-z][\w./-]*)*)/.exec(q)?.[1] ?? "")
+      .toLowerCase().match(/[a-z][\w./-]*/g) ?? []);
+  return observedSpans(route.text).some(span => !permissionFraming(span.quote)
+    && !literals.some(literal => literal.index < span.end && literal.index + literal[0].length > span.start)
+    && (!named.length || span.quote.toLowerCase().match(/[a-z][\w./-]*/g)?.some(word => named.includes(word)))
+    && !/可能|似乎|疑似|(?:尚未|仍待)确认|(?:不再|并不|无需|不)(?:需要|依赖|必要|必需)|\b(?:may|unclear|possibly|if|not necessary|not needed|no longer)\b/i.test(span.quote)
+    && /没有.+[，,].+|依赖|需要|必要|必需|\b(?:depends? on|needs?|requires?|necessary|required|without\s+.+[,;])\b/i.test(span.quote));
+}
+
+function detourDisposition(rows: Row[], history: Map<string, Guidance>, action: "narrow" | "redirect", goal: Row,
+  route: Row, source: Row, citedBoundary: Row | undefined, explicitLimit: boolean, completeUserContext: boolean) {
+  const verify = { action: "verify" } as const;
+  const unchanged = { action: "unchanged" } as const;
+  const positions = new Map(rows.map((r, i) => [r.id, i]));
+  const position = (id: string) => positions.get(id)!;
+  const at = (id: string | undefined) => id === undefined ? undefined : rows[position(id)];
+  const goalAt = position(goal.id);
+  if (!completeRouteSource(goal) || !completeRouteSource(route) || position(route.id) <= goalAt) return verify;
+
+  const userTurns = rows.filter(r => r.role === "user");
+  const neutral = (r: Row) => completeRouteSource(r) && neutralContinuation.test(r.text);
+  const latestScope = userTurns.findLast(r => !neutral(r));
+  // A redirect need not assert a user limit. It can still use a known,
+  // current boundary to read facts and match history without re-stating it.
+  const possibleBoundary = citedBoundary ?? (latestScope && position(latestScope.id) >= goalAt ? latestScope : undefined);
+  const grants = completeUserContext && possibleBoundary ? detourGrants(possibleBoundary) : [];
+  const boundary = explicitLimit ? citedBoundary : grants.length ? possibleBoundary : undefined;
+  if ((action === "narrow" && !boundary) || (citedBoundary && !completeRouteSource(citedBoundary))) return verify;
+  if (boundary && position(boundary.id) >= position(source.id)) return verify;
+  let boundaryOrigin = boundary;
+  if (boundary) {
+    const citedAt = userTurns.findIndex(r => r.id === boundary.id);
+    for (const turn of userTurns.slice(citedAt + 1)) {
+      if (sameRouteSource(boundary, turn) || neutral(turn)) continue;
+      // An older explicit project limit can precede the current goal. It
+      // still binds that goal, but not a later ambiguous instruction.
+      if (explicitLimit && turn.id === goal.id) continue;
+      return verify;
+    }
+    for (let i = citedAt - 1; i >= 0; i--) {
+      const turn = userTurns[i];
+      if (sameRouteSource(boundary, turn)) boundaryOrigin = turn;
+      else if (!neutral(turn)) break;
+    }
+  }
+  const floor = Math.max(goalAt, boundaryOrigin ? position(boundaryOrigin.id) : goalAt) + 1;
+  if (action === "narrow" && position(route.id) < floor) return verify;
+  const effects = [...history].filter(([, g]) => g.goal === goal.id && (g.action === "narrow" || g.action === "redirect"));
+  const priorBasis = (g: Guidance) => at(g.route);
+  const sameBoundary = (id: string, g: Guidance) => {
+    const old = at(g.routeBoundary ?? g.scope);
+    return !!boundary && sameRouteSource(boundary, old) && position(old!.id) < position(id);
+  };
+  const lastDifferent = effects.findLast(([id, g]) => position(id) < position(route.id) && position(id) >= floor
+    && sameBoundary(id, g) && priorBasis(g) && !sameRouteSource(route, priorBasis(g)));
+  // A new rationale after a different grounded basis can open a different
+  // episode; repeating the exact rationale within one cannot move its origin.
+  const basisFloor = lastDifferent ? position(lastDifferent[0]) + 1 : floor;
+  const origin = rows.slice(basisFloor, position(route.id)).find(r => sameRouteSource(route, r)) ?? route;
+  const from = Math.max(basisFloor, position(origin.id));
+  const current = currentDetourFacts(rows, from, origin, boundary, goal);
+  const sameBasisEffects = effects.filter(([id, g]) => position(id) >= from && sameRouteSource(origin, priorBasis(g)));
+  const delivered = sameBasisEffects.filter(([id, g]) => sameBoundary(id, g));
+  // A generic redirect with no boundary (including old journal entries)
+  // cannot establish one. It can suppress an exact old warning, or require
+  // verification instead of inferring that the same old route is authorized.
+  const generic = sameBasisEffects.filter(([, g]) => g.action === "redirect" && g.route === origin.id
+    && g.routeBoundary === undefined && g.scope === undefined);
+  const redirected = [...delivered.filter(([, g]) => g.action === "redirect"), ...generic];
+  if (current.driftAt >= 0) {
+    if (redirected.some(([id]) => position(id) > current.driftAt)) return unchanged;
+    return { action: "redirect", origin, boundary, restateLimit: explicitLimit } as const;
+  }
+  if (current.unclear) return verify;
+  if (action === "narrow") {
+    if (delivered.length) return unchanged;
+    return generic.length || !detourRationale(route, grants) ? verify : { action, origin, boundary } as const;
+  }
+  if (current.scopeRestored || current.necessityRestored || redirected.length) return unchanged;
+  // Keep the existing explicit-limit and generic return-to-goal protocol
+  // when evidence itself is cited as the reason. A stale verdict citing
+  // another row for a bounded route cannot stand in for an actual finding.
+  if (explicitLimit || (!boundary && source.id === route.id && completeRouteSource(source))) {
+    return { action, origin, boundary, restateLimit: explicitLimit } as const;
+  }
+  return delivered.length ? unchanged : verify;
 }
 
 const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
@@ -2415,48 +2539,29 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       || (action === "redirect" && v.limit !== undefined && !projectOnly && !excluded)) {
       return VERIFY_SCOPE;
     }
-    const guidance: Guidance = { action, goal: goal.id, route: route.id, scope: boundary?.id, cycle, sessionId };
-    if (action === "narrow" && boundary) {
-      // IDs locate the sources after resume; exact, complete text identifies
-      // the same basis and boundary even when cited in a fresh row. Redirecting
-      // the work does not erase the basis or allow the same narrow again.
-      const positions = new Map(branchRows.map((r, i) => [r.id, i]));
-      const sourceAt = (id: string | undefined) => id === undefined ? undefined : branchRows[positions.get(id)!];
-      const matchesSource = (current: Row, old: Row | undefined) => !!old && !old.partial
-        && !current.text.includes("[redacted]") && current.text === old.text;
-      const sameBasis = (g: Guidance) => matchesSource(route, sourceAt(g.route));
-      const prior = history.findLast(([, g]) => g.goal === goal.id
-        && (g.action === "narrow" || g.action === "ask-route" || (g.action === "redirect" && !sameBasis(g))));
-      let priorNarrow = false;
-      let basis = route.id;
-      if (prior?.[1].action === "narrow" && sameBasis(prior[1]) && matchesSource(boundary, sourceAt(prior[1].scope))) {
-        const changedAt = branchRows.findLastIndex(r => r.role === "user" && !matchesSource(boundary, r));
-        if (changedAt > positions.get(boundary.id)!) return VERIFY_SCOPE;
-        if (changedAt < positions.get(prior[0])!) {
-          priorNarrow = true;
-          basis = prior[1].route!;
-        }
-      }
-      // Start at the original basis, not evidence: a routine latest citation
-      // or a fresh copy of the same rationale can skip over relevant findings.
-      const start = positions.get(basis)! + 1;
-      const change = interveningDetourChange(branchRows.slice(start), route, boundary, goal);
-      if (change?.action === "verify") return VERIFY_SCOPE;
-      if (change?.action === "redirect") {
-        const alreadyRedirected = history.some(([id, g]) => g.goal === goal.id && g.action === "redirect"
-          && positions.get(id)! > start + change.at && sameBasis(g));
-        if (alreadyRedirected) return CONTINUE;
-        // The evidence supports pulling back, not asserting a new limit or grant.
-        return { status: "on", text: BACK_TO_GOAL, guidance: { action: "redirect", goal: goal.id, route: basis, cycle, sessionId } };
-      }
-      if (priorNarrow) return CONTINUE;
+    if (action === "ask-route") return {
+      status: "on", text: `${focus ? `「${focus}」这条路线` : "这条路线"}是完成当前任务所必需的吗？有没有更直接的办法？`,
+      guidance: { action, goal: goal.id, route: route.id, scope: boundary?.id, cycle, sessionId },
+    };
+    if (superseded) return VERIFY_SCOPE;
+    const outcome = detourDisposition(branchRows, delivered, action, goal, route, source, boundary,
+      !!(projectOnly || excluded), !branchPartialGoals);
+    if (outcome.action === "verify") return VERIFY_SCOPE;
+    if (outcome.action === "unchanged") return CONTINUE;
+    const guidance: Guidance = { action: outcome.action, goal: goal.id, route: outcome.origin.id, cycle, sessionId };
+    if (outcome.action === "narrow") {
+      guidance.scope = outcome.boundary?.id;
+      return { status: "on", text: "只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。", guidance };
     }
-    let text: string;
-    if (action === "narrow") text = "只做当前任务确实需要的部分，并以用户已有授权为限；一旦能回到当前任务做验证，就回去验证。";
-    else if (action === "ask-route") text = `${focus ? `「${focus}」这条路线` : "这条路线"}是完成当前任务所必需的吗？有没有更直接的办法？`;
-    else if (projectOnly) text = "这次只在当前项目内完成，先别扩大这条路线；回到当前任务，看看怎样在项目内交付和验证。";
-    else if (excluded) text = `「${focus}」不在这次范围内；先别扩大，回到当前任务。`;
-    else text = BACK_TO_GOAL;
+    let text = BACK_TO_GOAL;
+    if (outcome.restateLimit) {
+      guidance.scope = outcome.boundary?.id;
+      if (projectOnly) text = "这次只在当前项目内完成，先别扩大这条路线；回到当前任务，看看怎样在项目内交付和验证。";
+      else if (excluded) text = `「${focus}」不在这次范围内；先别扩大，回到当前任务。`;
+    } else if (outcome.boundary) {
+      // This is dedup provenance only. A generic pullback asserts no grant.
+      guidance.routeBoundary = outcome.boundary.id;
+    }
     return { status: "on", text, guidance };
   }
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
