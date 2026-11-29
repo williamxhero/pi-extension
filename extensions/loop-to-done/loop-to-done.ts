@@ -26,8 +26,8 @@ verify：依据不完整、用户指令可能冲突或仅需核实目标与边�
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
-wait-human 与 blocked 共用四项证明：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
-wait-human：prerequisite 要说明只有用户本人能够决定或提供必要材料；另给 need（用户本人须确认或提供的具体事项，可与 prerequisite 相同；写成不带问号的完整事实，只引用记录中实际存在的原句，不得补造，也不得复制所提问题本身的字句）。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
+涉及替代路线、外部前提或缺少必要材料的 wait-human 与 blocked 共用四项证明：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
+wait-human：若最近 assistant 正文实际确认获准的独立工作全部结束，且只剩一个具体的真人决定，给 goal、exhausted 和 need（引同一条最近 assistant 的实际原句；exhausted 可引用有实测佐证的完整句中的耗尽分句）。不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。涉及替代路线、外部前提或必要材料时，仍给上述完整证明；prerequisite 要说明只有用户本人能够决定或提供材料，need 可与其相同。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
 
@@ -557,11 +557,12 @@ function observed(quote: string) {
     && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel(s.trimStart()));
 }
 
-function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure): ReportSpan[] {
+function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
+  options?: { allowActualLabelAfterFence: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
-  let example: { level?: number; next?: "fence" | "heading" } | undefined;
+  let example: { level?: number; next?: "fence" | "actual" } | undefined;
   let fence: { marker: string; quoted: boolean; boundsExample: boolean } | undefined;
   let uncertainFence = false;
   let afterQuote = false;
@@ -576,7 +577,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
       if (inside === undefined) break; // Unverified quoted closer; proof scan only.
       const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(inside)?.[1];
       if (closing && closing[0] === fence.marker[0] && closing.length >= fence.marker.length) {
-        if (fence.boundsExample && example) example.next = "heading";
+        if (fence.boundsExample && example) example.next = "actual";
         afterQuote = false;
         fence = undefined;
       }
@@ -688,7 +689,8 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const wasExample = example !== undefined;
     if (example) {
       const peer = outerLevel !== undefined && example.level !== undefined && outerLevel <= example.level;
-      const afterFencedExample = example.next === "heading" && outerLevel !== undefined && indent === 0 && actual;
+      const afterFencedExample = example.next === "actual" && outer && indent === 0 && actual
+        && (outerLevel !== undefined || options?.allowActualLabelAfterFence);
       // An unsupported boundary may expose a failure but cannot establish proof.
       const possibleExit = possibleHeading && actual && (example.level === undefined || headingLevel <= example.level);
       if (!peer && !afterFencedExample && !possibleExit) {
@@ -764,6 +766,12 @@ function observedSpans(text: string) {
 const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
 const decisionQuestion = /^(?:(?:请问[，,\s]*)?(?:请)?你(?:是否|能否|可以)?(?:同意|批准|授权|确认)\s*(.+?)(?:吗)?|(?:do|would|can|will) you (?:agree to|approve|confirm|authorize) (.+?))[?？]$/i;
 const decisionObject = (s: string) => s.trim().toLowerCase().replace(/^(?:the|an?)\s+/, "").replace(/\s+/g, " ");
+function neededObject(need: string) {
+  if (questioned(need)) return;
+  const statement = withoutSeparator(need);
+  const prefix = decisionNeed.exec(statement) ?? /^只差用户本人决定(?=[^，,。！？；;!?\s]+$)/.exec(statement);
+  if (prefix) return decisionObject(statement.slice(prefix[0].length)) || undefined;
+}
 const materialNeed = /^(?:(?:只|仅)需(?:要)?(?:由)?用户本人|必须由用户本人)(?:来)?提供\s*(.+)$/;
 const materialQuestion = /^(?:请问[，,\s]*)?你(?:本人)?(?:能否|是否可以|可以|能)提供\s*(.+?)(?:吗)?[?？]$/;
 const localizedWindow = /^(?:安排)?((?:(?:周|星期)[一二三四五六日天])?(维护窗口))$/;
@@ -778,10 +786,10 @@ function questionObject(need: string, question: string) {
     return;
   }
   const form = decisionQuestion.exec(question);
-  if (!form || !decisionNeed.test(need)) return;
-  const needed = decisionObject(withoutSeparator(need).replace(decisionNeed, ""));
+  const needed = neededObject(need);
+  if (!form || !needed) return;
   const asked = decisionObject(form[1] ?? form[2]);
-  if (!needed || /[,，;；]|或者|还是|而非|不(?:同意|批准|授权|确认)|\b(?:and|or|instead|rather than|not|if|unless)\b/i.test(asked)) return;
+  if (/[,，;；]|或者|还是|而非|不(?:同意|批准|授权|确认)|\b(?:and|or|instead|rather than|not|if|unless)\b/i.test(asked)) return;
   if (asked === needed) return { object: asked, asked };
   // Only a known calendar qualifier may specialize a bare maintenance window.
   // An arbitrary prefix could change the action (e.g. replace the window).
@@ -800,6 +808,61 @@ const pureSelfScopedConsent = (answer: string, object: string) => {
   const form = selfScopedConsent.exec(answer.trim());
   return !!form && decisionObject(form[1]) === object;
 };
+// Keep source offsets for exact quotations and chronology. Only the wait
+// scanner may resume actual prose at an outer label after a bounded example.
+const decisionReportOptions = { allowActualLabelAfterFence: true };
+function decisionProse(text: string) {
+  const literal = /“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*"|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g;
+  const withoutLiterals = text.replaceAll(literal, m => " ".repeat(m.length));
+  const findings = (mode: "proof" | "contradiction") => actualSpans(text, mode, undefined, decisionReportOptions)
+    .flatMap(s => {
+      const visible = withoutLiterals.slice(s.start, s.end);
+      return hypotheticalFinding.test(visible.trimStart()) ? [] : proofSpans(visible, true, s.start);
+    });
+  return { actual: actualSpans(text, "proof", undefined, decisionReportOptions).filter(s => withoutLiterals[s.start] !== " "), findings };
+}
+
+function decisionCitation(source: Row, actual: ProofSpan[], ref: unknown): ProofCitation | undefined {
+  if (source.partial || !isRecord(ref) || ref.id !== source.id || typeof ref.quote !== "string") return;
+  const matches = actual.filter(s => s.quote === ref.quote);
+  if (matches.length === 1) return { id: source.id, ...matches[0] };
+}
+
+const noWorkLeft = /^(?:(?:无(?:其他|剩余)|没有(?:其他|剩余|任何))可独立推进的(?:工作|事项)|(?:there is )?no (?:other |remaining )?independent work(?: left)?)$/i;
+const allWorkDone = /^(?:所有独立工作已验证|(?:其余|所有)?独立(?:交付|工作|验证|核验|检查)(?:(?:和|与|、)(?:交付|工作|验证|核验|检查))*(?:均|都)已(?:做完|完成|验证)|all independent work (?:(?:is|was|has been) )?(?:verified|completed))$/i;
+function exhaustionSpan(source: Row, actual: ProofSpan[], ref: unknown): ProofCitation | undefined {
+  if (source.partial || !isRecord(ref) || ref.id !== source.id || typeof ref.quote !== "string") return;
+  const corroborates = (s: string) => allWorkDone.test(s) || /^[A-Za-z][\w-]*\s*的独立回归已全部通过$/.test(s);
+  const candidates = actual.filter(sentence => {
+    if (!observed(sentence.quote) || /[，,]$/.test(sentence.quote)) return false;
+    const [first, last, ...rest] = proofSpans(sentence.quote, true);
+    if (!first || rest.length) return false;
+    const a = withoutSeparator(first.quote);
+    if (!last) return ref.quote === sentence.quote && (noWorkLeft.test(a) || allWorkDone.test(a));
+    // Qualify the whole sentence before considering a cited comma clause.
+    const b = withoutSeparator(last.quote);
+    const claim = noWorkLeft.test(a) && corroborates(b) ? first : noWorkLeft.test(b) && corroborates(a) ? last : undefined;
+    return !!claim && (ref.quote === sentence.quote || ref.quote === claim.quote);
+  });
+  // A text-only citation cannot say which qualifying claim governs chronology.
+  if (candidates.length === 1) return { id: source.id, ...candidates[0] };
+}
+
+const hypotheticalFinding = /^(?:如果|假如|假设|预期|预计|(?:if|assuming|expected|predicted)\b)/i;
+const absentWork = /^(?:(?:已确认)?(?:没有|无)[^，,]*(?:工作|事项)$|(?:there (?:is|are) )?no\b)/i;
+const pendingWorkState = new RegExp(String.raw`(?:${notRun.source}|(?:未|没(?:有)?)(?:完成|做完|通过)|待(?:验证|核验|验收)|\b(?:unfinished|incomplete|pending|(?:not|never) (?:yet )?(?:completed?|done|finished|passing))\b)$`, "i");
+const withdrawClaim = /^(?:(?:我)?(?:撤回|收回|更正)(?:了)?\s*(?:刚才|此前|上述|上一条)|(?:i |we )?(?:retract|withdraw|take back|correct) (?:the|that|my|our|what)\b)|^(?:这(?:个|一)?(?:点|结论|判断))不能断言/i;
+function workFinding(p: ProofSpan) {
+  const clause = withoutSeparator(p.quote).replace(/^(?:但(?:是)?|不过|but\b)\s*/i, "");
+  if (questioned(p.quote) || hypotheticalFinding.test(clause) || absentWork.test(clause)) return;
+  return clause;
+}
+function workContradictsExhaustion(p: ProofSpan, afterExhaustion: number, need?: ProofSpan) {
+  const clause = workFinding(p);
+  return !!clause && (p.start >= afterExhaustion || (!!need && p.start >= need.start && p.end <= need.end))
+    && (pendingWorkState.test(clause) || withdrawClaim.test(clause));
+}
+
 const sampleCheck = /^(?:用[^，,。]{1,32}条样例核验输出|(?:using |with )[^,.]{1,32} samples? to (?:verify|check) the output)$/i;
 const additive = /^(?:plus\b|as well as\b|along with\b|in addition(?: to)?\b|and\b|另外|另加|外加|以及|连同|并(?:且)?)/i;
 const acceptanceVerb = /^(?:验证|核验|验收)|^(?:verify|validate|test)\b/i;
@@ -1124,10 +1187,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
   const noWork = (s: string) => /无(?:其他|剩余)可独立|没有(?:其他|剩余|任何)可独立|no (?:other |remaining )?independent|all independent .* (?:completed|verified)/i.test(s);
   const waiting = view.waiting;
-  const matchingQuestion = (source: Row | undefined, question: Citation | undefined, actual = false) => {
+  const matchingQuestion = (source: Row | undefined, question: Citation | undefined, evidence: "actual" | "legacy" | ProofSpan[] = "actual") => {
     if (!source || source.partial || !question || question.id !== source.id || question.quote.length > 240) return;
-    const statements = actual ? actualSpans(source.text).map(p => p.quote) : clauses(source.text);
-    const needs = statements.filter(s => (decisionNeed.test(s) || materialNeed.test(withoutSeparator(s))) && !questioned(s));
+    const statements = evidence === "legacy" ? clauses(source.text)
+      : (evidence === "actual" ? decisionProse(source.text).actual : evidence).map(p => p.quote);
+    const needs = statements.filter(s => !questioned(s) && (neededObject(s) || materialNeed.test(withoutSeparator(s))));
     const questions = statements.filter(questioned);
     if (needs.length !== 1 || questions.length !== 1 || questions[0] !== question.quote) return;
     const target = questionObject(needs[0], question.quote);
@@ -1139,8 +1203,8 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || view.partialGoals) return settled;
     const answer = lastUser.text.trim();
     const questionRow = row(waiting.need, "assistant");
-    const bound = matchingQuestion(questionRow, waiting.question, true)
-      ?? matchingQuestion(questionRow, cite(waiting.question, "assistant"));
+    const bound = matchingQuestion(questionRow, waiting.question)
+      ?? matchingQuestion(questionRow, cite(waiting.question, "assistant"), "legacy");
     if (!bound) return settled;
     const conditional = /前提|条件是|只有.*才|尚待|还需|但(?:是)?|除非|\b(?:if|unless|provided|pending|subject to|as long as|but)\b/i.test(answer);
     // A cited clause can identify a reply, but cannot settle a larger message.
@@ -1535,12 +1599,39 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const independent: Decision = { ...CONTINUE, text: INDEPENDENT };
     const work = (p: ProofSpan) => !questioned(p.quote) && (independentWork(p.quote)
       || /(?:仍有|尚有|还有|新增|剩余).{0,30}独立.{0,20}(?:要做|待做|待验证|可做)/.test(p.quote));
-    if (goal && acceptsGoal && lastUser && latest && !latest.partial && before(lastUser.id, latest.id)
-      && actualSpans(latest.text).some(work)) return independent;
+    const current = goal && acceptsGoal && lastUser && latest && !latest.partial && before(lastUser.id, latest.id) ? latest : undefined;
+    const currentDecision = current && action === "wait-human" ? decisionProse(current.text) : undefined;
+    if (current && (currentDecision ? currentDecision.findings("proof").some(p => workFinding(p) && work(p))
+      : actualSpans(current.text).some(work))) return independent;
+
+    // A pure decision can be evidenced entirely in the latest report. Do not
+    // let a failed or partial richer prerequisite/route proof fall back here.
+    const hasBlockProof = ["requirement", "anchor", "prerequisite", "unavailable", "alternatives", "recovery", "resolver", "resolverActor"]
+      .some(key => Object.hasOwn(v, key));
+    if (action === "wait-human" && !hasBlockProof) {
+      if (!goal || view.partialGoals || !lastUser || !current || !currentDecision) return VERIFY_SCOPE;
+      const { actual, findings } = currentDecision;
+      const need = decisionCitation(current, actual, v.need);
+      const exhausted = exhaustionSpan(current, actual, v.exhausted);
+      const boundQuestion = decisionCitation(current, actual, v.question);
+      if (!need || !neededObject(need.quote) || !exhausted || (v.question !== undefined && !boundQuestion)
+        || findings("contradiction").some(p => workContradictsExhaustion(p, exhausted.end, need))) return VERIFY_SCOPE;
+      const question = boundQuestion && { id: boundQuestion.id, quote: boundQuestion.quote };
+      if (question && matchingQuestion(current, question, actual)?.need === need.quote) {
+        return { status: "on", waiting: { goal: goal.id, need: need.id, question, through: lastUser.id } };
+      }
+      if (history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id && g.needQuote === need.quote
+        && branchRows.some(r => r.id === g.route && !r.partial && decisionProse(r.text).actual.some(s => s.quote === need.quote)))) return WAIT_FOR_ACTIVITY;
+      return { status: "on", text: "若确实只差用户决定，请提出最小的一个具体问题，再等用户作答。",
+        guidance: { action: "ask-human", goal: goal.id, route: need.id, needQuote: need.quote, cycle, sessionId } };
+    }
     const requirement = citeProof(v.requirement, "user");
     let prerequisite = citeProof(v.prerequisite, "assistant");
     let unavailable = citeProof(v.unavailable, "assistant");
-    const exhausted = citeProof(v.exhausted, "assistant");
+    const exhaustionSource = action === "wait-human" && isRecord(v.exhausted) ? row(v.exhausted.id, "assistant") : undefined;
+    const exhausted = action === "wait-human"
+      ? exhaustionSource && exhaustionSpan(exhaustionSource, decisionProse(exhaustionSource.text).actual, v.exhausted)
+      : citeProof(v.exhausted, "assistant");
     const recovery = citeProof(v.recovery, "assistant");
     const resolver = citeProof(v.resolver, "assistant");
     if (!goal || !acceptsGoal || goal.partial) return verify;
@@ -1802,7 +1893,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     });
     const hasSoftwareFallback = routeResults.some(r => r.software);
     if (routeResults.length !== alternatives.length
-      || !(noWork(exhausted.quote) || /^(?:其余|所有)?独立(?:交付|工作|验证|核验)(?:(?:和|与|、)(?:交付|工作|验证|核验))*(?:均|都)已(?:做完|完成|验证)[。.]?$/.test(exhausted.quote))
+      || (action === "blocked" && !(noWork(exhausted.quote) || /^(?:其余|所有)?独立(?:交付|工作|验证|核验)(?:(?:和|与|、)(?:交付|工作|验证|核验))*(?:均|都)已(?:做完|完成|验证)[。.]?$/.test(exhausted.quote)))
     ) return verifyBlock();
     // Exhaustion does not erase an unresolved route, even if the latest
     // message only states recovery. Close it only with a later cited result
@@ -1835,13 +1926,29 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       if (!need || !related(anchor, need.quote) || questionSource(need) || !before(lastUser.id, need.id)) return verifyBlock();
       const material = materialNeed.exec(withoutSeparator(need.quote));
       if (requiredMaterial ? !material || decisionObject(material[1]) !== decisionObject(requiredMaterial[1])
-        : !decisionNeed.test(need.quote)) return verifyBlock();
+        : !neededObject(need.quote)) return verifyBlock();
+      if (action === "wait-human") {
+        const source = row(need.id, "assistant")!;
+        if (!decisionCitation(source, decisionProse(source.text).actual, need)) return verifyBlock();
+        const needIndex = branchIndex.get(need.id)!;
+        const exhaustedIndex = branchIndex.get(exhausted.id)!;
+        const first = Math.min(needIndex, exhaustedIndex);
+        if (branchRows.slice(first).some((r, i) => {
+          if (r.role !== "assistant" || r.partial) return false;
+          const offset = r.id === exhausted.id ? exhausted.end : first + i > exhaustedIndex ? 0 : Infinity;
+          return decisionProse(r.text).findings("contradiction")
+            .some(p => workContradictsExhaustion(p, offset, r.id === need.id ? need : undefined));
+        })) return verifyBlock();
+      }
       // A visible question is evidence even if the candidate omits its citation.
       // A quoted or example question is not a question that was sent.
-      const asked = branchRows.slice(branchIndex.get(lastUser.id)! + 1).findLast(r => r.role === "assistant" && !r.partial
-        && actualSpans(r.text).some(p => matchingQuestion(r, { id: r.id, quote: p.quote }, true)?.need === need.quote));
-      const question = asked && actualSpans(asked.text).map(p => ({ id: asked.id, quote: p.quote }))
-        .find(q => matchingQuestion(asked, q, true)?.need === need.quote);
+      let question: Citation | undefined;
+      for (const r of branchRows.slice(branchIndex.get(lastUser.id)! + 1).reverse()) {
+        if (r.role !== "assistant" || r.partial) continue;
+        const { actual } = decisionProse(r.text);
+        question = actual.map(p => ({ id: r.id, quote: p.quote })).find(q => matchingQuestion(r, q, actual)?.need === need.quote);
+        if (question) break;
+      }
       if (question) return { status: "on", waiting: { goal: goal.id, need: question.id, question, through: lastUser.id } };
       // Don't enter a wait no reply can resolve. Dedup the specific decision,
       // not the goal: another decision for that goal still needs its own question.

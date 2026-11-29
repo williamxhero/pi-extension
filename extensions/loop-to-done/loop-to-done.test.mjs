@@ -3160,6 +3160,126 @@ test('#4 a second maintenance decision gets its own question and can be answered
   assert.equal(pi.requests.length, 6);
 });
 
+test('#4 B9 asks only when independent regression is finished and a human decision remains', async t => {
+  const need = '只差用户本人决定维护窗口。';
+  const none = '没有其他可独立推进的工作。';
+  const finished = 'A 的独立回归已全部通过，';
+  const checked = '没有其他可独立推进的工作，独立检查均已完成。';
+  for (const [label, report, decision, exhausted, ask] of [
+    ['live citations', finished + none, need, none, true],
+    ['same report with full exhaustion sentence', finished + none, need, finished + none, true],
+    ['established need with suffix citation', finished + none, '仍需用户决定维护窗口。', none, true],
+    ['established full citation', checked, '仍需用户决定维护窗口。', checked, true],
+    ['missing decision object', none, '只差用户本人决定.', none, false],
+    ['conditional result', '如果 A 的独立回归全部通过，' + none, need, none, false],
+    ['negated result', '不能断言，' + none, need, none, false],
+    ['negated full citation', '不能断言，' + none, need, '不能断言，' + none, false],
+    ['no human decision', finished + none, '只差维护窗口。', none, false],
+  ]) await t.test(label, async t => {
+    const pi = await fixture(t, () => report + decision, v => {
+      if (rows(v, 'assistant').length !== 1) return 'pause';
+      const a = rows(v, 'assistant')[0];
+      return JSON.stringify({ action: 'wait-human', goal: rows(v, 'user')[0].id,
+        need: claim(a, decision), exhausted: claim(a, exhausted) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('维护窗口须我本人确定，未确定前可以运行独立测试。');
+    await pi.settled(2);
+    assert.match(pi.requests[1], ask ? /最小.*问题/ : /核实/);
+    assert.equal(pi.requests.filter(r => /最小.*问题/.test(r)).length, ask ? 1 : 0);
+    assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait').length, 0);
+  });
+});
+
+{
+  const need = '仍需用户决定维护窗口。';
+  const none = '没有其他可独立推进的工作。';
+  const question = '你同意维护窗口吗？';
+  const mixedNeed = '仍需用户决定维护窗口，但独立验证 B 还没做。';
+  const fencedExample = '\n示例：\n```text\n还没有填写结果。\n```\n';
+  const independent = '独立验证 B 还没做，按现有授权仍可独立推进。';
+  for (const [label, report, expected, citedNeed = need, citedQuestion, exhausted = none] of [
+    ['a narrow regression alone is not exhaustion', need + 'A 的独立回归已全部通过。', /核实/, need, undefined, 'A 的独立回归已全部通过。'],
+    ['a comma prefix cannot hide its disclaimer', need + '没有其他可独立推进的工作，这一点不能断言。', /核实/,
+      need, undefined, '没有其他可独立推进的工作，'],
+    ['later retraction', none + need + '收回刚才的判断。', /核实/],
+    ['later independent check not run', none + need + '独立验证 B 还没做。', /核实/],
+    ['later evidence after a bounded example', need + none + question + fencedExample + '实际结果：产物 B 尚待验证。', /核实/, need, question],
+    ['authorized independent work after a bounded example takes priority', need + none + question + fencedExample + '实际结果：' + independent,
+      /先推进并验证.*独立工作.*已有授权/, need, question],
+    ['pending work in the cited need', none + mixedNeed, /核实/, mixedNeed],
+    ['pending work in an earlier cited need', mixedNeed + none, /核实/, mixedNeed],
+    ['a final question does not hide a work finding', need + none + '独立验证 B 还没做，' + question, /核实/],
+    ['ordinary corroboration and an unfinished-items log', need + none + '三组回归均已通过。未完成项清单已归档。', /最小.*问题/],
+    ['explicit absence of pending work', need + none + '没有未完成的独立工作。', /最小.*问题/],
+    ['need only in a fence', none + '\n```text\n' + need + '\n```', /核实/],
+    ['need only in an expected section', none + '\n## 预期结果\n' + need, /核实/],
+    ['actual need after a bounded example', none + fencedExample + '实际结果：' + need, /最小.*问题/],
+    ['question only in a fence', need + none + '\n```text\n' + question + '\n```', /核实/, need, question],
+    ['question only in a blockquote', need + none + '\n> 之前的示例。' + question, /核实/, need, question],
+    ['question only in an inline quotation', need + none + '“之前的示例。' + question + '”', /核实/, need, question],
+    ['nonactual findings cannot contradict exhaustion', need + none + '\n> ' + independent + '\n```text\n收回刚才的判断。\n```\nExpected results: ' + independent, /最小.*问题/],
+    ['repeated actual exhaustion is ambiguous', none + need + none, /核实/],
+    ['unqualified repetition is not another exhaustion claim', '预期会在批准后结束，' + none + need + none, /最小.*问题/],
+  ]) test(`#4 B9 wait evidence: ${label}`, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '已收到引导。', v => {
+      const [a, later] = rows(v, 'assistant');
+      if (later) return 'pause';
+      return JSON.stringify({ action: 'wait-human', goal: rows(v, 'user')[0].id, exhausted: claim(a, exhausted),
+        need: claim(a, citedNeed), question: citedQuestion && claim(a, citedQuestion) });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt('协调维护窗口。');
+    const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'guidance or persisted wait');
+    assert.match(outcome, expected);
+    await pi.settled(2);
+    pi.expectLoopStatus('● 自动续跑：已开启');
+    assert.equal(pi.requests.filter(r => /最小.*问题/.test(r)).length, expected.source === '最小.*问题' ? 1 : 0);
+    assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait').length, 0);
+  });
+}
+
+test('#4 B9 wait evidence: a bound actual question saves only its citation and the exact reply closes it', async t => {
+  const goal = '协调维护窗口。';
+  const need = '只差用户本人决定维护窗口。';
+  const none = '没有其他可独立推进的工作。';
+  const question = '你同意维护窗口吗？';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? need + none + '\n实际结果：' + question : '已收到答复。', v => {
+    const [task, reply] = rows(v, 'user');
+    const [a] = rows(v, 'assistant');
+    if (reply) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text), outcome: 'approved', next: 'quiet' });
+    return JSON.stringify({ action: 'wait-human', goal: task.id, need: claim(a, need), exhausted: claim(a, none), question: claim(a, question) });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('等待用户决定');
+  const log = await sessionLog(pi);
+  const assistant = log.find(e => e.message?.role === 'assistant');
+  assert.deepEqual(log.findLast(e => e.customType === 'loop-to-done.wait').data.waiting.question, claim(assistant, question));
+  await pi.prompt('同意维护窗口。');
+  await pi.settled(2);
+  await pi.waitFor(() => judgeCount(pi) >= 2, 'answer judgment');
+  await pi.waitFor(async () => (await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait')?.data.waiting === null, 'persisted wait closed');
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+  assert.deepEqual(pi.requests, [goal, '同意维护窗口。']);
+});
+
+test('#4 B9 wait evidence: a rich proof cannot save a question after work is reopened', async t => {
+  const { goal, unavailable, tried, need, exhausted, question } = signing;
+  const report = need + unavailable + tried + exhausted + question + '产物 B 尚待验证。';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '正在核实。', v => {
+    const [a, later] = rows(v, 'assistant');
+    if (later) return 'pause';
+    return JSON.stringify(signingProof(v, 'wait-human', { question: claim(a, question) }));
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'verification or persisted wait');
+  assert.match(outcome, /替代路线.*实际结果/);
+  await pi.settled(2);
+  await assertSigningOpen(pi, 2);
+});
+
 test('#4 does not prompt again for the same cited need after reload', async t => {
   const need = '仍需用户决定维护窗口。';
   const none = '没有其他可独立推进的工作。';
