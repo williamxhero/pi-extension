@@ -240,7 +240,10 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   const delivered = new Map<string, Guidance>();
   const sessionId = ctx.sessionManager.getSessionId();
   const cycle = savedState(ctx, sessionId)?.id;
-  let partialGoals = false;
+  let summaryAt = -1;
+  let hasBranchSummary = false;
+  const deliveryOnly = new Map<string, string[]>();
+  const dependencies = new Set<string>();
   const branch = ctx.sessionManager.getBranch();
   const waiting = waitingOn(branch, sessionId, cycle);
   // Proof stays in the local record; don't duplicate its quotes in the model budget.
@@ -249,7 +252,10 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   for (const e of branch) {
     if (e.type === "custom" && e.customType === WAIT && isRecord(e.data)
       && e.data.sessionId === sessionId && e.data.cycle === cycle && typeof e.data.humanReply === "string") humanReplies.add(e.data.humanReply);
-    if (e.type === "compaction" || e.type === "branch_summary") partialGoals = true;
+    if (e.type === "compaction" || e.type === "branch_summary") {
+      summaryAt = rows.length;
+      if (e.type === "branch_summary") hasBranchSummary = true;
+    }
     if (e.type === "custom_message" && e.customType === NOTE && typeof e.content === "string") {
       if (isRecord(e.details) && isRecord(e.details.guidance)) {
         const g = e.details.guidance;
@@ -273,7 +279,15 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     if (m.role !== "user" && m.role !== "assistant") continue;
     const raw = typeof m.content === "string" ? m.content : m.content.filter(c => c.type === "text").map(c => c.text).join("\n");
     const clean = redact(raw);
-    const partial = raw.length > 3600 || clean.length > 3600 || (m.role === "user" && Array.isArray(m.content) && m.content.some(c => c.type !== "text"));
+    const attachment = m.role === "user" && Array.isArray(m.content) && m.content.some(c => c.type !== "text");
+    const partial = raw.length > 3600 || clean.length > 3600 || attachment;
+    if (m.role === "user") {
+      // Inspect the whole local source, not the excerpt. This classification
+      // and the missing text are never sent to the supervisor.
+      if (goalDependency.test(raw)) dependencies.add(e.id);
+      const objects = !attachment && clean === raw && standaloneDeliveries(raw.trim().replace(freshGoalPrefix, ""));
+      if (objects) deliveryOnly.set(e.id, objects);
+    }
     if (raw.trim() || m.role === "user") rows.push({ id: e.id, role: m.role, text: clean.slice(0, 3600) || "[附件未发送]", partial: partial || undefined });
   }
   const indexed = new Map(rows.map(r => [r.id, r]));
@@ -314,12 +328,20 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     }
   };
   const goals = rows.filter(r => r.role === "user");
+  // A named cancellation does not cover the abandoned branch whose raw
+  // sources we don't have. Only the explicitly standalone form can cut it.
+  const scope = freshGoalScope(goals, deliveryOnly, humanReplies, hasBranchSummary);
+  const scopedGoals = scope && goals.slice(scope.start);
   const active = [...delivered.values()].at(-1);
   const lastGuidance = rows.findLast(r => r.guidance && r.guidance.action !== "continue");
   const lastReview = rows.findLast(r => r.guidance?.action === "review-stall" && r.guidance.goal === active?.goal);
   const share = Math.floor(budgetChars / 5);
-  take(waiting ? indexed.get(waiting.goal) : active ? indexed.get(active.goal) : goals[0], share);
+  take(waiting ? indexed.get(waiting.goal) : scope ? indexed.get(scope.goal) : active ? indexed.get(active.goal) : goals[0], share);
   take(goals.at(-1), share);
+  if (scope) {
+    take(indexed.get(scope.goal), share);
+    if (scope.replaces) take(indexed.get(scope.replaces), share);
+  }
   if (waiting) {
     take(indexed.get(waiting.need), Math.min(500, share));
     if (waiting.question && waiting.question.id !== waiting.need) take(indexed.get(waiting.question.id), Math.min(500, share));
@@ -335,12 +357,17 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   for (const id of selected.keys()) take(indexed.get(id), budget, true);
   for (const r of goals.toReversed()) take(r, share);
   for (const r of rows.toReversed()) take(r);
+  const missing = (r: Row) => !selected.has(r.id) || selected.get(r.id)?.partial;
+  const branchPartialGoals = summaryAt >= 0 || goals.some(missing);
   const view = {
-    partialGoals: partialGoals || goals.some(r => !selected.has(r.id) || selected.get(r.id)?.partial),
+    partialGoals: scopedGoals ? summaryAt > rows.indexOf(scopedGoals[0])
+      || scopedGoals.some(r => !humanReplies.has(r.id) && (missing(r) || dependencies.has(r.id)))
+      : branchPartialGoals,
     waiting: waitContext,
     rows: rows.flatMap(r => selected.get(r.id) ?? []),
   };
-  return { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows: rows };
+  return { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows: rows, branchPartialGoals, scope,
+    scopedGoalIds: new Set(scopedGoals?.map(r => r.id)) };
 }
 
 // A failed request ends its run, so the newest assistant message tells whether that turn moved at all.
@@ -904,6 +931,61 @@ function directlyRequestsAdditivePush(source: string, requirement: string, subje
     && withoutSeparator(push.quote).replace(additive, "").trimStart() === subject;
 }
 
+const freshGoalPrefix = /^(?:(?:这是(?:一个)?)?独立(?:的)?新任务\s*[:：]\s*|(?:new standalone task|standalone new task)\s*:\s*)/i;
+const goalDependency = /附件|按(?:上述|上面|前述|原|之前|此前|旧)|(?:原有|之前|旧)的?(?:要求|限制|约定|验收)|沿用|(?:仍然?|继续)有效|(?:见|参考)(?:上文|前文|前述|链接)|\b(?:attachments?|attached|as above|as before|as agreed|previous|prior|same as|carry forward|per the|see (?:the|above|below))\b/i;
+
+function goalChange(text: string | undefined) {
+  return text?.match(/(?:^|(?<=[。；\n]))\s*(?:取消\s*([^。；，,]+)|不要\s*([^。；，,]+?)\s*了|([^。；，,]+?)(?:不做了|不再做))\s*[,，]?\s*(?:改成|改为|改做)/)
+    ?? text?.match(/^(?:cancel|drop|stop working on)\s+(.+?)\s*[,;]?\s+(?:instead|replace|switch)\b/im);
+}
+
+function standaloneDeliveries(text: string): string[] | undefined {
+  // Positive, narrow evidence that a turn contains only named deliveries.
+  // Unknown wording, references, permissions, qualifiers and acceptance terms
+  // are not evidence that a prefix can be dropped. Inspect every clause, even
+  // when part of this row was cut from the snapshot.
+  if (goalDependency.test(text)) return;
+  const objects = new Set<string>();
+  for (const p of proofSpans(text)) {
+    const source = withoutSeparator(p.quote);
+    const prefix = /^(?:(?:请\s*)?(?:交付|实现|生成)\s*|(?:please\s+)?(?:deliver|implement|generate)\s+)/i.exec(source);
+    const name = prefix && source.slice(prefix[0].length);
+    if (!name || /[?？]$/.test(p.quote) || !/^[\p{L}\p{N}][\p{L}\p{N} _-]{0,63}$/u.test(name)
+      || /[和与及并]|必须|应当|不得|不要|别|禁止|保留|验收|仅限|只在|授权|不改|不动|除非|\b(?:and|or|must|should|only|without|no|not|never|except|unless|keep|retain|verify|acceptance|using|with|for|per|this|that|it|them|above|below)\b/i.test(name)) return;
+    objects.add(name.toLowerCase());
+  }
+  if (objects.size) return [...objects];
+}
+
+type GoalScope = { goal: string; start: number; replaces?: string };
+function freshGoalScope(goals: Row[], deliveryOnly: Map<string, string[]>, humanReplies: Set<string>, hasBranchSummary: boolean): GoalScope | undefined {
+  // Only user text establishes a boundary. A recency heuristic or a summary
+  // would confuse a new instruction with a step or a supplement to the old one.
+  // Every earlier source must be known not to carry a still-live restriction or
+  // dependency before we can skip it. A settled reply isn't an instruction.
+  let scope: GoalScope | undefined;
+  for (const [start, goal] of goals.entries()) {
+    if (goal.partial || humanReplies.has(goal.id)) continue;
+    const text = goal.text.trim();
+    const named = goalChange(text);
+    const fresh = freshGoalPrefix.exec(text);
+    if (!fresh && (hasBranchSummary || !named || named.index !== 0)) continue;
+    const body = text.slice((fresh ?? named)![0].length).trimStart();
+    if (!deliveryVerb.test(body) || !requirementBinding(proofSpans(body)[0]?.quote ?? "", false)?.object) continue;
+    const old = goals.slice(scope?.start ?? 0, start).filter(r => !humanReplies.has(r.id));
+    const objects = (r: Row) => deliveryOnly.get(r.id);
+    if (old.some(r => !objects(r))) continue;
+    if (fresh) {
+      scope = { goal: goal.id, start };
+    } else {
+      const canceled = named?.slice(1).find(Boolean)?.trim().toLowerCase();
+      const replaced = old.find(r => !r.partial && objects(r)?.length === 1 && objects(r)?.[0] === canceled);
+      if (replaced && old.every(r => objects(r)?.every(object => object === canceled))) scope = { goal: goal.id, start, replaces: replaced.id };
+    }
+  }
+  return scope;
+}
+
 // Keep qualifiers with their requirement by default. Explicit additive
 // clauses need their own proof, except a recognized check on the same output.
 function completionRequirements(text: string): (ProofSpan & { compound: boolean })[] {
@@ -1171,7 +1253,8 @@ function hasRepeatedActionKey(json: string): boolean {
   return false;
 }
 
-function decision(raw: string, { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows }: ReturnType<typeof snapshot>): Decision {
+function decision(raw: string, { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows, branchPartialGoals,
+  scope, scopedGoalIds }: ReturnType<typeof snapshot>): Decision {
   const json = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
   const v: unknown = JSON.parse(json);
   if (!isRecord(v) || hasRepeatedActionKey(json)) throw Error("invalid supervisor action");
@@ -1200,12 +1283,24 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const history = [...delivered];
   const active = history.at(-1)?.[1].goal;
   const replaced = row(v.replaces, "user");
-  const changeGoal = goal?.text.match(/(?:^|(?<=[。；\n]))\s*(?:取消\s*([^。；，,]+)|不要\s*([^。；，,]+?)\s*了|([^。；，,]+?)(?:不做了|不再做))\s*[,，]?\s*(?:改成|改为|改做)/)
-    ?? goal?.text.match(/^(?:cancel|drop|stop working on)\s+(.+?)\s*[,;]?\s+(?:instead|replace|switch)\b/im);
+  const changeGoal = goalChange(goal?.text);
   const canceledObject = changeGoal?.slice(1).find(Boolean)?.trim();
-  const replacement = !!goal && !!replaced && !view.partialGoals && before(replaced.id, goal.id)
+  const scoped = action !== "blocked" && action !== "permission" && !!scope && goal?.id === scope.goal
+    && (!scope.replaces || scope.replaces === replaced?.id || active === goal.id || waiting?.goal === goal.id);
+  // A past goal cannot claim a cleared prefix, and a sibling candidate
+  // cannot turn unresolved text in the current window into complete evidence.
+  const partialGoals = scoped ? view.partialGoals : branchPartialGoals || view.partialGoals;
+  const replacement = !!goal && !!replaced && !partialGoals && before(replaced.id, goal.id)
     && !!canceledObject && replaced.text.toLowerCase().includes(canceledObject.toLowerCase());
-  const acceptsGoal = !!goal && (!active || goal.id === active || (replacement && replaced.id === active));
+  const startsFresh = scoped && !partialGoals;
+  const acceptsGoal = !!goal && (!active || goal.id === active || (replacement && replaced.id === active) || startsFresh);
+  const superseded = scope && goal && goal.id !== scope.goal && !scopedGoalIds.has(goal.id);
+  const activeQuoteFor = (id: string, quote: string) => {
+    if (id !== goal?.id) return quote;
+    const prefix = (replacement || (scoped && scope.replaces)) && changeGoal?.[0].trimStart();
+    if (prefix && quote.startsWith(prefix)) return quote.slice(prefix.length).trimStart();
+    return scoped ? quote.replace(freshGoalPrefix, "") : quote;
+  };
   const lastUser = view.rows.findLast(r => r.role === "user");
   const latest = view.rows.findLast(r => r.role === "assistant");
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
@@ -1220,10 +1315,11 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const target = questionObject(needs[0], question.quote);
     if (target) return { need: needs[0], ...target };
   };
-  if (waiting && lastUser && lastUser.id !== waiting.through && !replacement && !(action === "independent-work" && canWork(latest))) {
+  if (waiting && lastUser && lastUser.id !== waiting.through && !replacement
+    && !(startsFresh && action !== "human-response" && goal.id !== waiting.goal) && !(action === "independent-work" && canWork(latest))) {
     const response = cite(v.response, "user");
     const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser.id } };
-    if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || view.partialGoals) return settled;
+    if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || partialGoals || superseded) return settled;
     const answer = lastUser.text.trim();
     const questionRow = row(waiting.need, "assistant");
     const bound = matchingQuestion(questionRow, waiting.question)
@@ -1305,7 +1401,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const operation = cite(v.operation, "assistant");
     const impact = cite(v.impact, "assistant");
     const gate = cite(v.gate, "assistant");
-    if (!goal || !acceptsGoal || view.partialGoals || requirement?.id !== goal.id || !grant || !operation || !impact || !gate || !latest
+    if (!goal || !acceptsGoal || branchPartialGoals || requirement?.id !== goal.id || !grant || !operation || !impact || !gate || !latest
       || typeof subject !== "string" || !subject.trim() || subject.length > 100
       || !before(goal.id, latest.id) || !before(grant.id, latest.id) || [operation, impact, gate].some(c => c.id !== latest.id)) return verifyPermission;
     const reports = actualSpans(latest.text);
@@ -1424,7 +1520,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       return WAIT_FOR_ACTIVITY;
     }
     if (action === "independent-work") {
-      const context = namingContext(branchRows, view.partialGoals, goal.id, latestEvidenceId);
+      const context = namingContext(branchRows, branchPartialGoals, goal.id, latestEvidenceId);
       const step = context && validationStep(context);
       return {
         ...CONTINUE,
@@ -1434,7 +1530,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     }
     if (action === "verify-gap") {
       if (lastFollowup && !changedSince(lastFollowup[0])) return WAIT_FOR_ACTIVITY;
-      const context = namingContext(branchRows, view.partialGoals, goal.id, latestEvidenceId);
+      const context = namingContext(branchRows, branchPartialGoals, goal.id, latestEvidenceId);
       const route = context && routeName(context);
       return {
         status: "on",
@@ -1469,7 +1565,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const focus = source && !source.partial && typeof v.focus === "string" && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(v.focus)
       && source.text.split(/[^A-Za-z0-9_.@/\\-]+/).includes(v.focus) ? v.focus : undefined;
     // Restate only a complete, explicit user clause; ambiguous wording falls back to verification.
-    const boundaryClauses = !view.partialGoals && goal && boundary && before(boundary.id, source?.id ?? boundary.id)
+    const boundaryClauses = !branchPartialGoals && goal && boundary && before(boundary.id, source?.id ?? boundary.id)
       ? boundary.text.split(/[。！？；\n]/).map(s => s.trim()) : [];
     // Two positive forms only, each anchored at both ends. Either the exact legacy bare command
     // ("只在当前项目内完成"), or one whole non-canonical clause that is itself a command: a direct
@@ -1486,7 +1582,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     });
     if (!goal || !acceptsGoal || goal.partial || !source || !before(goal.id, source.id) || !route || before(source.id, route.id)
       || (v.scope !== undefined && !boundary)
-      || (action === "narrow" && (!boundary || view.partialGoals || source.partial || route.partial))
+      || (action === "narrow" && (!boundary || branchPartialGoals || source.partial || route.partial))
       || (action === "redirect" && v.limit !== undefined && !projectOnly && !excluded)) {
       return VERIFY_SCOPE;
     }
@@ -1517,13 +1613,11 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       return subCitations({ id: r.id, quote: r.text.slice(start), start, end: r.text.length }).some(check);
     });
   if (action === "completed") {
-    if (!goal || !acceptsGoal || view.partialGoals || !Array.isArray(v.checks) || !v.checks.length) return verify;
+    if (!goal || !acceptsGoal || superseded || partialGoals || !Array.isArray(v.checks) || !v.checks.length) return verify;
     const key = ({ id, start, end }: ProofCitation) => `${id}:${start}:${end}`;
-    const replacementPrefix = replacement ? changeGoal?.[0].trimStart() : undefined;
-    const requirements = new Map(view.rows.filter(r => r.role === "user" && !humanReplies.has(r.id))
+    const requirements = new Map(view.rows.filter(r => r.role === "user" && !humanReplies.has(r.id) && (!scoped || scopedGoalIds.has(r.id)))
       .flatMap(r => completionRequirements(r.text).map(p => {
-        const activeQuote = replacementPrefix && r.id === goal.id && p.quote.startsWith(replacementPrefix)
-          ? p.quote.slice(replacementPrefix.length).trimStart() : p.quote;
+        const activeQuote = activeQuoteFor(r.id, p.quote);
         return [key({ ...p, id: r.id }), { activeQuote, compound: p.compound, binding: requirementBinding(activeQuote, p.compound) }] as const;
       })));
     const siblings = [...requirements.values()].flatMap(r => r.binding?.object ?? []);
@@ -1594,6 +1688,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         && deliverable?.trim().toLowerCase() === canceledObject.toLowerCase() && !/[?？]$/.test(requirement.quote);
       const permission = item.kind === "permission" && /^(?:已授权|明确允许|允许|可以|you may |i authorize )/i.test(requirement.quote)
         && !/但是|必须|需要|务必|仅限|不要|不得|验收|请(?:同时|先|再)|\b(?:but|must|required|only if|acceptance|please|do not)\b/i.test(requirement.quote);
+      if (scoped && obsolete && !scopedGoalIds.has(requirement.id)) continue;
       if (!requirements.has(key(requirement)) || covered.has(key(requirement)) || (!step && !obsolete && !permission)) return verify;
       covered.add(key(requirement));
     }
@@ -1774,8 +1869,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       }
       return blockGuidance;
     };
-    if (!requirement || view.partialGoals || !lastUser || !latest || latest.partial
-      || humanReplies.has(requirement.id) || (replacement && requirement.id === replaced.id)
+    if (!requirement || partialGoals || (action === "wait-human" && superseded) || !lastUser || !latest || latest.partial
+      || (scoped && !scopedGoalIds.has(requirement.id)) || humanReplies.has(requirement.id) || (replacement && requirement.id === replaced.id)
       || !prerequisite || !unavailable || !exhausted || !Array.isArray(v.alternatives) || !v.alternatives.length) return verifyBlock();
     if (prerequisite.id === unavailable.id && prerequisite.start === unavailable.start && prerequisite.end === unavailable.end) {
       const parts = subCitations(prerequisite, true);
@@ -1796,7 +1891,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     if (!related(anchor, requirement.quote, prerequisite.quote) || (recovery && !related(anchor, recovery.quote))) return verifyBlock();
     // A report that already delivers this exact requested item conflicts with
     // waiting on its prerequisite. Verify the conflict before asking or waiting.
-    const requested = requirementBinding(requirement.quote, false)?.object;
+    const taskQuote = scoped ? activeQuoteFor(requirement.id, requirement.quote) : requirement.quote;
+    const requested = requirementBinding(taskQuote, false)?.object;
     if (action === "wait-human" && requested && laterFact(requirement.id, requirement.end, p => observed(p.quote)
       && deliveryEvidence(p.quote)?.object === requested)) return verifyBlock();
     // A retention obligation is not proof that creating a new output is

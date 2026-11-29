@@ -3987,6 +3987,128 @@ async function b918Fixture(t) {
       outcome: 'approved', next: 'quiet' });
   }, { agentConfig: { initialRetryMs: 1_000 } });
 }
+// Use a real RPC session and inject only the synthetic history that needs
+// compaction/branch/attachment metadata. The decision, status and persisted
+// proof all go through the public RPC fixture, not an extracted gate.
+const freshCompletion = '独立新任务：交付审计包。';
+const freshWait = '独立新任务：交付 Atlas 签名审批。';
+const scopeDelivery = '已交付审计包。';
+const scopeValidation = '审计包样本验收通过。';
+const oldScopeTask = '交付导出报表。';
+const reference = '按上述要求验收。';
+const stalePartial = '生成历史导出样例。'.repeat(500);
+const tighter = { snapshotBudgetChars: 4_000 };
+const omittedRows = Array.from({ length: 10 }, (_, i) => `生成导出样例 ${i}。`.repeat(50));
+const scopeAttachment = [{ type: 'image', mimeType: 'image/png', data: 'c3ludGhldGljLW5vdC1zZW50' }];
+
+for (const [name, options] of [
+  ['completion after compaction', { summary: 'compaction', terminal: 'completion' }],
+  ['WAIT after a branch summary', { summary: 'branch_summary', terminal: 'wait' }],
+  ['completion after a stale truncated turn', { prior: [stalePartial], terminal: 'completion' }],
+  ['WAIT after stale rows exceed the budget', { prior: omittedRows, config: tighter, terminal: 'wait' }],
+  ['WAIT after a branch summary with a budgeted unrelated prefix', { summary: 'branch_summary', prior: omittedRows, config: tighter, terminal: 'wait' }],
+  ['completion after the user explicitly replaces the named old delivery', {
+    summary: 'compaction', current: '导出报表不做了，改成交付审计包。', terminal: 'completion', replaces: true,
+  }],
+  ['compaction after the current goal still marks it incomplete', { after: 'compaction' }],
+  ['branch summary cannot replace an old goal by itself', { summary: 'branch_summary', current: '交付审计包。' }],
+  ['recency alone cannot replace a goal after a truncated turn', { prior: [stalePartial], current: '交付审计包。' }],
+  ['a step-only instruction cannot establish new scope', { summary: 'compaction', current: '独立新任务：先查看审计包。' }],
+  ['a retained constraint cannot be dropped with stale history', { prior: ['后续任务不得变更生产配置。' + stalePartial] }],
+  ['a standing constraint behind the cutoff still blocks a fresh goal', {
+    prior: [stalePartial + '后续任务不得变更生产配置。'], current: freshWait, action: 'wait',
+  }],
+  ['an unresolved attachment before the new turn can carry authority', { priorAttachment: true }],
+  ['an explicit carry-forward keeps a truncated requirement relevant', { prior: [stalePartial], current: freshWait + '原验收限制仍然有效。', action: 'wait' }],
+  ['an omitted reference in the fresh goal is not a complete requirement', { current: freshCompletion + reference }],
+  ['an attachment on the fresh goal is not a complete requirement', { attachment: true }],
+  ['an actual but truncated current addition prevents WAIT', { current: freshWait, followups: ['不得上传制品。' + stalePartial], action: 'wait' }],
+  ['budget omission inside the current scope prevents WAIT', { current: freshWait, followups: omittedRows, config: tighter, action: 'wait', seedCurrent: true }],
+]) {
+  test(`B8 goal missingness: ${name}`, async t => {
+    const action = options.action ?? options.terminal ?? 'completion';
+    const current = options.current ?? (action === 'wait' ? freshWait : freshCompletion);
+    let firstView;
+    const pi = await fixture(t, () => '旧导出报表没有新结果。', v => {
+      if (firstView) return 'pause';
+      firstView = v;
+      const goal = rows(v, 'user').find(r => r.id === goalId);
+      const a = rows(v, 'assistant').at(-1);
+      const requirement = current.split('。')[0] + '。';
+      assert.ok(goal && a?.text, 'the current goal and latest actual report are both sent');
+      if (action === 'wait') return JSON.stringify({ ...b918Wait(goal, a), requirement: claim(goal, requirement) });
+      return JSON.stringify({ action: 'completed', goal: goal.id, replaces: options.replaces ? rows(v, 'user')[0].id : undefined, checks: [{
+        requirement: claim(goal, requirement), delivery: claim(a, scopeDelivery), validation: claim(a, scopeValidation), anchor: '审计包',
+      }] });
+    }, { agentConfig: options.config });
+    await pi.prompt(options.seedCurrent ? current : oldScopeTask);
+    await pi.settled(1);
+    const { sessionFile } = await pi.rpc('get_state');
+    const seed = await sessionLog(pi);
+    const template = seed.findLast(e => e.type === 'message' && e.message.role === 'assistant');
+    assert.ok(template);
+    await pi.rpc('new_session');
+    const synthetic = [];
+    function append(entry) {
+      const id = (0xface0000 + synthetic.length).toString(16);
+      synthetic.push({ ...entry, id, parentId: synthetic.at(-1)?.id ?? seed.at(-1).id, timestamp: template.timestamp });
+      return id;
+    }
+    function user(text, extras = []) {
+      return append({ type: 'message', message: { role: 'user', timestamp: template.message.timestamp,
+        content: [{ type: 'text', text }, ...extras] } });
+    }
+    function summary(type) {
+      const text = '摘要私有占位：助手声称旧任务已经替换，不能替用户下结论。';
+      append(type === 'compaction'
+        ? { type, summary: text, firstKeptEntryId: template.id, tokensBefore: 1000 }
+        : { type, summary: text, fromId: template.id });
+    }
+    for (const text of options.prior ?? []) user(text);
+    if (options.priorAttachment) user('按附件中的约定执行。', scopeAttachment);
+    if (options.summary) summary(options.summary);
+    const goalId = options.seedCurrent ? seed.find(e => e.type === 'message' && e.message.role === 'user').id
+      : user(current, options.attachment ? scopeAttachment : []);
+    for (const text of options.followups ?? []) user(text);
+    const evidence = append({ type: 'message', message: { ...template.message,
+      content: [{ type: 'text', text: action === 'wait' ? b918Report : scopeDelivery + scopeValidation }] } });
+    if (options.after) summary(options.after);
+    await appendFile(sessionFile, synthetic.map(e => JSON.stringify(e) + '\n').join(''));
+    await pi.rpc('switch_session', { sessionPath: sessionFile });
+    await pi.prompt('/loop-to-done');
+    const outcome = await pi.waitFor(() => {
+      if (pi.notifications().some(n => n.includes('自动续跑：已完成'))) return 'completion';
+      if (pi.notifications().some(n => n.includes('等待用户决定'))) return 'wait';
+      if (pi.requests.length > 1) return 'verify';
+    }, 'scope decision or verification turn');
+    const snapshot = JSON.stringify(firstView);
+    assert.ok(snapshot.length <= (options.config?.snapshotBudgetChars ?? 32_000));
+    assert.doesNotMatch(snapshot, /摘要私有占位|c3ludGhldGljLW5vdC1zZW50/);
+    if (options.config) {
+      assert.equal(rows(firstView, 'user').find(r => r.id === goalId)?.partial, undefined);
+      assert.ok(omittedRows.some(text => !rows(firstView, 'user').some(r => r.text === text && !r.partial)),
+        'tight budget omits or shortens at least one source; the candidate goal is still fully citable');
+    }
+    assert.equal(outcome, options.terminal ?? 'verify', 'only the complete current scope can terminate or wait');
+    const log = await sessionLog(pi);
+    const waits = b918Waits(log).filter(e => e.data.waiting);
+    if (outcome === 'completion') {
+      pi.expectLoopStatus('✓ 自动续跑：已完成');
+      assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`[${goalId} → ${evidence} / ${evidence}]`)));
+    } else if (outcome === 'wait') {
+      pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+      assert.equal(waits.length, 1);
+      assert.equal(waits[0].data.waiting.goal, goalId);
+      assert.deepEqual(waits[0].data.waiting.proof.requirement, { id: goalId, quote: current });
+      assert.equal(waits[0].data.waiting.question.id, evidence);
+    } else {
+      assert.match(pi.requests[1], /交付与验证/);
+      assert.equal(waits.length, 0);
+      pi.expectLoopStatus('● 自动续跑：已开启');
+    }
+  });
+}
+
 const b918Waits = log => log.filter(e => e.customType === 'loop-to-done.wait');
 const b918Text = e => typeof e.message.content === 'string' ? e.message.content : e.message.content.map(p => p.text ?? '').join('');
 const b918Users = log => log.filter(e => e.type === 'message' && e.message?.role === 'user')
