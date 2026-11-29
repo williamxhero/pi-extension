@@ -6,7 +6,47 @@ import test from "node:test";
 
 // The extension is a single runtime-dependency-free file, so the settings reader
 // can be imported directly. Run with `node --experimental-strip-types --test`.
-const { DEFAULTS, loadConfig, policy } = await import("./loop-to-done.ts");
+const { DEFAULTS, loadConfig, policy, hasDirectPermissionCitation } = await import("./loop-to-done.ts");
+
+const sentence = "样张原文不变。";
+const namedSentence = 'Sample "A" remains unchanged.';
+for (const [name, source, quote = sentence] of [
+  ["plain prose", sentence],
+  ["separate paragraph with CRLF", `Other context.\r\n\r\n  ${sentence}\r\n`],
+  ["two sentences on one line", `Other context. ${sentence}`],
+  ["prose after a closed code block", `~~~text\nSample document\n~~~\n\n${sentence}`],
+  ["a literal name in direct prose", namedSentence, namedSentence],
+  ["direct wording also shown in a separate code block", '```text\n' + sentence + '\n```\n\n' + sentence],
+]) test(`permission evidence recognizes direct prose: ${name}`, () => {
+  assert.equal(hasDirectPermissionCitation(source, quote), true);
+});
+
+for (const [name, source] of [
+  ["a backtick fence", '```text\n' + sentence + '\n```'],
+  ["a tilde fence", `~~~~text\r\n${sentence}\r\n~~~~`],
+  ["an indented code block", `    ${sentence}`],
+  ["a block quote", `> Other context. ${sentence}`],
+  ["a lazy quote continuation", `> Other context.\n${sentence}`],
+  ["an HTML quote", `<blockquote>\n${sentence}\n</blockquote>`],
+  ["an HTML comment", `<!--\n${sentence}\n-->`],
+  ["quoted prose over several lines", `Notes: “Other context.\n${sentence}\n”`],
+  ["an unclosed quotation", `Notes: "Other context.\n${sentence}`],
+  ["an inline quotation", `Notes: "Other context. ${sentence}"`],
+  ["an inline code span", 'Notes: `Other context. ' + sentence + '`'],
+  ["an example section", `### Example\n\n${sentence}`],
+  ["an example label", `示例：\n${sentence}`],
+  ["an example introduced in prose", `For example, consider this wording.\n${sentence}`],
+  ["an example introduced mid-line", `Context. For example, consider this wording. ${sentence}`],
+  ["a pasted excerpt", `Pasted excerpt:\n${sentence}`],
+  ["hypothetical phrasing", `假设用户这样写。${sentence}`],
+]) test(`permission evidence excludes non-operative text: ${name}`, () => {
+  assert.equal(hasDirectPermissionCitation(source, sentence), false);
+});
+
+test("permission evidence requires an exact source clause", () => {
+  assert.equal(hasDirectPermissionCitation(namedSentence, 'sample "A" remains unchanged.'), false);
+  assert.equal(hasDirectPermissionCitation(sentence, "原文不变。"), false);
+});
 
 async function sandbox(t) {
   const root = await mkdtemp(join(tmpdir(), "pi-loop-config-"));

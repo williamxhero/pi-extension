@@ -601,6 +601,7 @@ function inlineActualSuffix(text: string) {
   if (marker) return text.slice(marker.index + marker[0].length);
 }
 const exampleTitle = /^(?:examples?\b|sample (?:reports?|formats?|outputs?)\b|示例|例子|举例)/i;
+const nonOperativeUserFraming = /^(?:for example\b|e\.g\.|(?:sample|mock) (?:grants?|permissions?|authori[sz]ations?)\b|(?:quoted|copied|pasted) (?:text|excerpt|transcript)\b|(?:if|suppose|assuming|imagine|hypothetically)\b|例如|比如|引用|摘录|假如|如果|若|设想|假设)/i;
 const predictionLabel = (s: string) => /[:：]/.test(s) && expectedTitle.test(s.split(/[:：]/, 1)[0].replace(/^#{1,6}\s+/, ""));
 function observed(quote: string) {
   return !questioned(quote) && !prospective.test(quote) && !notRun.test(quote)
@@ -608,7 +609,7 @@ function observed(quote: string) {
 }
 
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
-  options?: { allowActualLabelAfterFence: boolean }): ReportSpan[] {
+  options?: { allowActualLabelAfterFence?: boolean; userPermission?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
@@ -644,7 +645,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const outerIndentedLine = !list && !afterQuote && !uncertainFence && /^(?: {4}| {0,3}\t)/.test(line);
     const continuesParagraph = outerIndentedLine && paragraph;
     if (!continuesParagraph) ambiguousContinuation = false;
-    if (outerIndentedLine && !continuesParagraph) {
+    if (outerIndentedLine && (!continuesParagraph || options?.userPermission)) {
       structure?.nonActual.push(lineRange);
       if (example) example.next = undefined;
       continue;
@@ -717,14 +718,18 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     const possibleHeading = mode === "contradiction" && headingLevel !== undefined && !list?.certain;
     const section = outer && (atx || label);
     const actual = (section || possibleHeading) && actualTitle.test(title);
-    const nonActualMarker = (atx || label) && (expectedTitle.test(title) || exampleTitle.test(title));
+    // A user can introduce an example or hypothetical without a Markdown label.
+    // Without a proven boundary, later sentences belong to that framing too.
+    const exampleMarker = ((atx || label || options?.userPermission) && exampleTitle.test(title))
+      || (options?.userPermission && nonOperativeUserFraming.test(content));
+    const nonActualMarker = ((atx || label) && expectedTitle.test(title)) || exampleMarker;
     if (continuesParagraph && nonActualMarker) ambiguousContinuation = true;
     // Only a label on the tracked item's own marker can own its indented
     // body. A nested label or lazy dedent doesn't prove that same extent.
     if (list && nonActualMarker) {
       // Expected and Actual may both be reported in one item. Only an
       // explicit example owns the whole body as a non-actual payload.
-      list.labelScope ??= exampleTitle.test(title) && startsItem && list.certain
+      list.labelScope ??= exampleMarker && startsItem && list.certain
         && startsItem[0].trimStart() === prefix && /^ {1,4}$/.test(startsItem[2]) ? "contained" : "ambiguous";
     }
     if (list?.labelScope) {
@@ -752,7 +757,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     // An indented marker can interrupt example/fence adjacency without making
     // the attached prose citable. Keep it visible to the contradiction scan.
     if (ambiguousContinuation && mode === "proof") continue;
-    if (section && exampleTitle.test(title)) {
+    if (exampleMarker && (section || options?.userPermission)) {
       example = { level: outerLevel, next: !atx && !prefix && line === line.trimStart() && !label?.[2] ? "fence" : undefined };
       continue;
     }
@@ -807,6 +812,20 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     }
   }
   return spans;
+}
+
+// A citation is still an exact clause, but its start must belong to direct
+// user prose, not to a literal quoted across a sentence or line boundary.
+export function hasDirectPermissionCitation(text: string, quote: string): boolean {
+  if (!clauses(text).includes(quote)) return false;
+  const literal = /<!--[\s\S]*?(?:-->|$)|<(blockquote|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|"(?:[^"\\]|\\[\s\S])*(?:"|$)|(?<![\p{L}\p{N}])'(?:[^'\\]|\\[\s\S])*(?:'|$)|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)/giu;
+  const literals = [...text.matchAll(literal)];
+  for (const span of actualSpans(text, "proof", undefined, { userPermission: true })) {
+    if (literals.some(literal => literal.index <= span.start && span.start < literal.index + literal[0].length)) continue;
+    if (nonOperativeUserFraming.test(span.quote) || exampleTitle.test(span.quote)) return false;
+    if (span.quote === quote) return true;
+  }
+  return false;
 }
 
 function observedSpans(text: string) {
@@ -1273,10 +1292,11 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     return !!source && !source.partial && !/^(全部完成|已完成|done)[。.!！]?$/i.test(source.text.trim());
   };
   // Exact source clauses are input-only. Never interpolate model-provided quotes into a note.
-  const cite = (ref: unknown, role: "user" | "assistant"): Citation | undefined => {
+  const cite = (ref: unknown, role: "user" | "assistant",
+    supports = (text: string, quote: string) => clauses(text).includes(quote)): Citation | undefined => {
     if (!isRecord(ref) || typeof ref.quote !== "string") return;
     const source = row(ref.id, role);
-    if (!source || source.partial || !clauses(source.text).includes(ref.quote)) return;
+    if (!source || source.partial || !supports(source.text, ref.quote)) return;
     return { id: source.id, quote: ref.quote };
   };
   const goal = row(v.goal, "user");
@@ -1396,8 +1416,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   if (action === "permission") {
     const verifyPermission: Decision = { status: "on", text: "先别执行这项操作。请核实实际受影响对象、已有授权与审批门禁；项目外还要核实能否完整恢复及是否影响正常运行。有独立工作就先推进。" };
     const subject = v.subject;
-    const requirement = cite(v.requirement, "user");
-    const grant = cite(v.grant, "user");
+    const requirement = cite(v.requirement, "user", hasDirectPermissionCitation);
+    const grant = cite(v.grant, "user", hasDirectPermissionCitation);
     const operation = cite(v.operation, "assistant");
     const impact = cite(v.impact, "assistant");
     const gate = cite(v.gate, "assistant");

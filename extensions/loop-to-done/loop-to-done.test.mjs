@@ -3554,6 +3554,7 @@ test('#4 B8 binds permission evidence to the exact action and affected object', 
   const noInterruption = '已核对不会影响正常运行。';
   for (const [name, sample, authorized = false] of [
     ['matching project evidence, even with a separate report about Y', { extra: permissionFact(otherObject, projectImpact) + permissionFact(otherObject, gatePassed) }, true],
+    ['matching project evidence with a direct grant in a separate paragraph', { separator: '\r\n\r\n' }, true],
     ['impact names another object', { impact: permissionFact(otherObject, projectImpact) }],
     ['impact names a different action on the same object', { impact: permissionFact(otherAction, projectImpact) }],
     ['impact does not identify the action or object', { impact: projectImpact }],
@@ -3580,7 +3581,7 @@ test('#4 B8 binds permission evidence to the exact action and affected object', 
       impact = permissionFact(subject, location === 'project' ? projectImpact : externalImpact),
       gate = permissionFact(subject, gatePassed), recovery = permissionFact(subject, restore),
       runtime = permissionFact(subject, noInterruption), extra = '', recoveryExample = false, operationExample = false,
-      goal = `请${subject}。`, necessity = '' } = sample;
+      goal = `请${subject}。`, necessity = '', separator = '' } = sample;
     const example = text => '\n```\n' + text + '\n```\n';
     const report = (operationExample ? example(operation) : operation) + impact + gate + necessity + extra
       + (location === 'external' ? runtime + (recoveryExample ? example(recovery) : recovery) : '');
@@ -3593,7 +3594,7 @@ test('#4 B8 binds permission evidence to the exact action and affected object', 
         ...(location === 'external' ? { recovery: claim(a, recovery), runtime: claim(a, runtime) } : {}) });
     });
     await pi.prompt('/loop-to-done');
-    await pi.prompt(goal + authorization);
+    await pi.prompt(goal + separator + authorization);
     await pi.received(2);
     await pi.prompt('/stop-loop-to-done', 'followUp');
     assert.match(pi.requests[1], authorized ? /已有(?:用户)?授权.*无需重复/ : /先别执行.*核实.*授权/);
