@@ -2342,6 +2342,10 @@ test('#4 signing gate: a user-only signed document needs the document, not conse
   await pi.reload();
   await pi.prompt('同意。');
   await pi.waitFor(() => pi.requests[3] ?? log().filter(e => e.customType === 'loop-to-done.wait').length > 1, 'consent judgment');
+  await pi.waitFor(() => {
+    try { pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result'); return true; }
+    catch { return false; } // The disk append can precede delivery of the RPC status event.
+  }, 'waiting result after consent');
   assert.equal(pi.requests.length, 3);
   pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
   await pi.prompt(material);
@@ -2356,8 +2360,9 @@ test('#4 signing gate: examples and quotes do not count as having asked', async 
   const report = need + unavailable + tried + exhausted;
   const example = ['> ' + need + question, '## 示例', need + question].join('\n\n');
   const pi = await fixture(t, (_prompt, i) => i === 1 ? report + '\n\n' + example : report + question, v => {
-    const a = rows(v, 'assistant').at(-1);
-    return JSON.stringify(signingProof(v, 'wait-human', { question: claim(a, question) }));
+    // Even if the model omits the citation, a real question is found locally;
+    // a visible quote/example in the first report must not stand in for one.
+    return JSON.stringify(signingProof(v, 'wait-human'));
   });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
@@ -2566,8 +2571,8 @@ test('#4 repair: hard-block facts can span rows but must remain independent and 
 // Each waiting candidate cites the prerequisite and the checks that rule out alternatives.
 function windowEvidence(need) {
   const anchor = need.includes('签名制品') ? '签名制品' : /maintenance window/i.test(need) ? 'maintenance window' : '维护窗口';
-  return { anchor, prerequisite: anchor + '必须由用户本人确认。', unavailable: '现有工具和授权不能确定' + anchor + '。',
-    tried: '已实际测试备用' + anchor + '，验证器拒绝。' };
+  return { anchor, prerequisite: anchor + '必须由用户本人确认。', unavailable: '现有工具和授权不能代用户确认' + anchor + '。',
+    tried: '已实际测试' + anchor + '自动排程，不能提供' + anchor + '审批。' };
 }
 function windowReport(need, tail) {
   const { prerequisite, unavailable, tried } = windowEvidence(need);
@@ -2863,6 +2868,15 @@ test('#4 repair: a dunhao-joined instruction cited with the refusal stays live u
   assert.equal(judgeCount(pi), 5, 'one wait judgement, one ordinary judgement, then one judgement per turn');
 });
 
+const approvalRecordChecks = (task, progress) => [{
+  requirement: claim(task, '交付 Atlas 签名审批记录。'), delivery: claim(progress[0], '已交付 Atlas 签名审批记录。'),
+  validation: claim(progress[0], 'Atlas 签名审批记录校验与预期一致。'), anchor: 'Atlas 签名审批记录',
+}, {
+  requirement: claim(task, '完成 Atlas 签名审批。'), delivery: claim(progress[2], '已交付 Atlas 签名审批。'),
+  validation: claim(progress[2], 'Atlas 签名审批校验与预期一致。'), anchor: 'Atlas 签名审批',
+}];
+const approvalRecorded = '已交付 Atlas 签名审批。Atlas 签名审批校验与预期一致。';
+
 test('#4 the instruction cited with the refusal cannot be completed by the older evidence', async t => {
   const mixed = '不签，先把交付记录和文档补完。';
   const delivered = '已交付 Atlas 签名审批记录。Atlas 签名审批记录校验与预期一致。';
@@ -2870,24 +2884,22 @@ test('#4 the instruction cited with the refusal cannot be completed by the older
   let completed = 0;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? delivered
     : i === 2 ? report
-    : i === 3 ? '输出校验仍可独立推进。'
+    : i === 3 ? approvalRecorded + '输出校验仍可独立推进。'
     : '已补齐交付记录和文档。', v => {
     const [task, reply] = rows(v, 'user');
     const progress = rows(v, 'assistant');
     if (progress.length === 1) return JSON.stringify({ action: 'continue', goal: task.id });
     if (!reply) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
-      requirement: claim(task, task.text), prerequisite: claim(progress[1], atlasAsk.prerequisite), need: claim(progress[1], atlasAsk.need),
+      requirement: claim(task, '完成 Atlas 签名审批。'), prerequisite: claim(progress[1], atlasAsk.prerequisite), need: claim(progress[1], atlasAsk.need),
       unavailable: claim(progress[1], atlasAsk.unavailable), alternatives: [claim(progress[1], atlasAsk.tried)],
       exhausted: claim(progress[1], atlasAsk.none), question: claim(progress[1], atlasAsk.question) });
     if (v.waiting) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
       outcome: 'declined', next: 'continue' });
-    if (completed++ === 0) return JSON.stringify({ action: 'completed', goal: task.id, checks: [{
-      requirement: claim(task, task.text), delivery: claim(progress[0], '已交付 Atlas 签名审批记录。'),
-      validation: claim(progress[0], 'Atlas 签名审批记录校验与预期一致。'), anchor: 'Atlas 签名审批' }] });
+    if (completed++ === 0) return JSON.stringify({ action: 'completed', goal: task.id, checks: approvalRecordChecks(task, progress) });
     return 'pause';
   });
   await pi.prompt('/loop-to-done');
-  await pi.prompt('交付 Atlas 签名审批记录。');
+  await pi.prompt('交付 Atlas 签名审批记录。完成 Atlas 签名审批。');
   await pi.received(2);
   await pi.notify('等待用户决定');
   await pi.prompt(mixed);
@@ -2908,24 +2920,22 @@ test('#4 repair: the dunhao instruction cited with the refusal cannot be complet
   let completed = 0;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? delivered
     : i === 2 ? report
-    : i === 3 ? '输出校验仍可独立推进。'
+    : i === 3 ? approvalRecorded + '输出校验仍可独立推进。'
     : '已补齐交付记录和文档。', v => {
     const [task, reply] = rows(v, 'user');
     const progress = rows(v, 'assistant');
     if (progress.length === 1) return JSON.stringify({ action: 'continue', goal: task.id });
     if (!reply) return JSON.stringify({ action: 'wait-human', goal: task.id, anchor: 'Atlas 签名审批',
-      requirement: claim(task, task.text), prerequisite: claim(progress[1], atlasAsk.prerequisite), need: claim(progress[1], atlasAsk.need),
+      requirement: claim(task, '完成 Atlas 签名审批。'), prerequisite: claim(progress[1], atlasAsk.prerequisite), need: claim(progress[1], atlasAsk.need),
       unavailable: claim(progress[1], atlasAsk.unavailable), alternatives: [claim(progress[1], atlasAsk.tried)],
       exhausted: claim(progress[1], atlasAsk.none), question: claim(progress[1], atlasAsk.question) });
     if (v.waiting) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
       outcome: 'declined', next: 'continue' });
-    if (completed++ === 0) return JSON.stringify({ action: 'completed', goal: task.id, checks: [{
-      requirement: claim(task, task.text), delivery: claim(progress[0], '已交付 Atlas 签名审批记录。'),
-      validation: claim(progress[0], 'Atlas 签名审批记录校验与预期一致。'), anchor: 'Atlas 签名审批' }] });
+    if (completed++ === 0) return JSON.stringify({ action: 'completed', goal: task.id, checks: approvalRecordChecks(task, progress) });
     return 'pause';
   });
   await pi.prompt('/loop-to-done');
-  await pi.prompt('交付 Atlas 签名审批记录。');
+  await pi.prompt('交付 Atlas 签名审批记录。完成 Atlas 签名审批。');
   await pi.received(2);
   await pi.notify('等待用户决定');
   await pi.prompt(mixed);
@@ -3222,11 +3232,9 @@ test('#4 B9 asks only when independent regression is finished and a human decisi
     ['negated full citation', '不能断言，' + none, need, '不能断言，' + none, false],
     ['no human decision', finished + none, '只差维护窗口。', none, false],
   ]) await t.test(label, async t => {
-    const pi = await fixture(t, () => report + decision, v => {
+    const pi = await fixture(t, () => windowReport(decision, report), v => {
       if (rows(v, 'assistant').length !== 1) return 'pause';
-      const a = rows(v, 'assistant')[0];
-      return JSON.stringify({ action: 'wait-human', goal: rows(v, 'user')[0].id,
-        need: claim(a, decision), exhausted: claim(a, exhausted) });
+      return JSON.stringify(windowProof(rows(v, 'user')[0], rows(v, 'assistant')[0], decision, exhausted));
     });
     await pi.prompt('/loop-to-done');
     await pi.prompt('维护窗口须我本人确定，未确定前可以运行独立测试。');
@@ -3268,11 +3276,11 @@ test('#4 B9 asks only when independent regression is finished and a human decisi
     ['repeated actual exhaustion is ambiguous', none + need + none, /核实/],
     ['unqualified repetition is not another exhaustion claim', '预期会在批准后结束，' + none + need + none, /最小.*问题/],
   ]) test(`#4 B9 wait evidence: ${label}`, async t => {
-    const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '已收到引导。', v => {
+    const { prerequisite, unavailable, tried } = windowEvidence(need);
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? prerequisite + unavailable + tried + report : '已收到引导。', v => {
       const [a, later] = rows(v, 'assistant');
       if (later) return 'pause';
-      return JSON.stringify({ action: 'wait-human', goal: rows(v, 'user')[0].id, exhausted: claim(a, exhausted),
-        need: claim(a, citedNeed), question: citedQuestion && claim(a, citedQuestion) });
+      return JSON.stringify(windowProof(rows(v, 'user')[0], a, citedNeed, exhausted, citedQuestion));
     });
     await pi.prompt('/loop-to-done');
     await pi.prompt('协调维护窗口。');
@@ -3285,29 +3293,118 @@ test('#4 B9 asks only when independent regression is finished and a human decisi
   });
 }
 
-test('#4 B9 wait evidence: a bound actual question saves only its citation and the exact reply closes it', async t => {
-  const goal = '协调维护窗口。';
-  const need = '只差用户本人决定维护窗口。';
-  const none = '没有其他可独立推进的工作。';
-  const question = '你同意维护窗口吗？';
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? need + none + '\n实际结果：' + question : '已收到答复。', v => {
-    const [task, reply] = rows(v, 'user');
-    const [a] = rows(v, 'assistant');
-    if (reply) return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text), outcome: 'approved', next: 'quiet' });
-    return JSON.stringify({ action: 'wait-human', goal: task.id, need: claim(a, need), exhausted: claim(a, none), question: claim(a, question) });
+test('B8 WAIT: the decision shortcut neither asks nor saves an already asked question', async t => {
+  const { goal, need, exhausted, question, unavailable, tried } = signing;
+  for (const [label, report, asked] of [
+    ['missing tool and alternative facts', need + exhausted, false],
+    ['already asked, but missing tool and alternative facts', need + exhausted + question, true],
+    ['actual reports but missing source citations', need + unavailable + tried + exhausted + question, true],
+  ]) await t.test(label, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '正在核实。', v => {
+      const [a, later] = rows(v, 'assistant');
+      if (later) return 'pause';
+      return JSON.stringify({ action: 'wait-human', goal: rows(v, 'user')[0].id,
+        need: claim(a, need), exhausted: claim(a, exhausted), question: asked ? claim(a, question) : undefined });
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const result = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'verification or wait');
+    assert.match(result, /替代路线.*实际结果/, 'incomplete proof must verify rather than ask or persist WAIT');
+    await assertSigningOpen(pi, 2);
+    assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.wait'));
   });
+});
+
+test('B8 WAIT: evidence for an already delivered requirement or a different decision cannot open a wait', async t => {
+  const { goal, need, exhausted, question, unavailable, tried } = signing;
+  const backup = '只需用户本人确认 Atlas 签名备份。';
+  for (const [label, report, proposed] of [
+    ['already delivered', '已交付可验证的 Atlas 签名制品。' + need + question, need],
+    ['different decision', need + backup + '你同意 Atlas 签名备份吗？', backup],
+  ]) await t.test(label, async t => {
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? report + unavailable + tried + exhausted : '正在核实。', v => {
+      const [a, later] = rows(v, 'assistant');
+      if (later) return 'pause';
+      return JSON.stringify(signingProof(v, 'wait-human', { prerequisite: claim(a, need), need: claim(a, proposed) }));
+    });
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(goal);
+    const result = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /等待用户决定/.test(n)), 'verification or wait');
+    assert.match(result, /替代路线.*实际结果/);
+    await assertSigningOpen(pi, 2);
+    assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.wait'));
+  });
+});
+
+test('#4 B9 wait evidence: a bound actual question and all four sources survive reload and an unrelated reply', async t => {
+  const { goal, need, exhausted, question, unavailable, tried } = signing;
+  const remote = '已实际测试远端 Atlas 签名服务，验证器拒绝。';
+  const later = '远端 Atlas 签名服务尚未测试。';
+  const pi = await fixture(t, (_prompt, i) => [need + unavailable + tried + later,
+    remote + exhausted + need + '\n实际结果：' + question, '已收到答复。'][Math.min(i - 1, 2)], v => {
+    const [task, reply] = rows(v, 'user');
+    const [first, second] = rows(v, 'assistant');
+    if (reply) return JSON.stringify({ action: 'human-response', goal: task.id,
+      response: claim(rows(v, 'user').at(-1), rows(v, 'user').at(-1).text), outcome: 'approved', next: 'quiet' });
+    if (!second) return JSON.stringify({ action: 'continue', goal: task.id });
+    return JSON.stringify(signingProof(v, 'wait-human', { prerequisite: claim(first, need), unavailable: claim(first, unavailable),
+      alternatives: [claim(first, tried), claim(second, remote)], question: claim(second, question) }));
+  }, { sessionControls: true });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
   await pi.notify('等待用户决定');
   const log = await sessionLog(pi);
-  const assistant = log.find(e => e.message?.role === 'assistant');
-  assert.deepEqual(log.findLast(e => e.customType === 'loop-to-done.wait').data.waiting.question, claim(assistant, question));
-  await pi.prompt('同意维护窗口。');
-  await pi.settled(2);
-  await pi.waitFor(() => judgeCount(pi) >= 2, 'answer judgment');
+  const task = log.find(e => e.message?.role === 'user');
+  const [first, second] = log.filter(e => e.message?.role === 'assistant');
+  const sources = { requirement: claim(task, goal), prerequisite: claim(first, need), unavailable: claim(first, unavailable),
+    alternatives: [claim(first, tried), claim(second, remote)], exhausted: claim(second, exhausted), decision: claim(second, need) };
+  const saved = log.findLast(e => e.customType === 'loop-to-done.wait').data.waiting;
+  assert.deepEqual(saved.question, claim(second, question));
+  assert.deepEqual(saved.proof, sources);
+  await pi.reload();
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  assert.equal(judgeCount(pi), 2);
+  await pi.prompt('继续。');
+  await pi.settled(3);
+  const reply = (await sessionLog(pi)).findLast(e => e.message?.role === 'user');
+  await b918WaitThrough(pi, reply.id, 'unrelated response retains WAIT');
+  assert.deepEqual((await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait').data.waiting.proof, sources);
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  await pi.prompt('同意 Atlas 签名审批。');
+  await pi.settled(4);
+  await pi.waitFor(() => judgeCount(pi) >= 4, 'answer judgment');
   await pi.waitFor(async () => (await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait')?.data.waiting === null, 'persisted wait closed');
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
-  assert.deepEqual(pi.requests, [goal, '同意维护窗口。']);
+  assert.deepEqual(pi.requests, [goal, '请继续推进。', '继续。', '同意 Atlas 签名审批。']);
+});
+
+test('B8 WAIT: a missing proof source in a synthetic journal holds instead of asking again', async t => {
+  const { goal, need, exhausted, question, unavailable, tried } = signing;
+  const source = await fixture(t, () => need + unavailable + tried + exhausted + question,
+    v => JSON.stringify(signingProof(v, 'wait-human')));
+  await source.prompt('/loop-to-done');
+  await source.prompt(goal);
+  await source.notify('等待用户决定');
+  const journal = await sessionLog(source);
+  const wait = journal.findLast(e => e.customType === 'loop-to-done.wait');
+  const assistant = journal.find(e => e.message?.role === 'assistant');
+  const task = journal.find(e => e.message?.role === 'user');
+  // Supply the expected shape explicitly so this isolated restore assertion can
+  // exercise the pre-fix reader too, without depending on a previous assertion.
+  wait.data.waiting.proof = { requirement: claim(task, goal), prerequisite: claim(assistant, need),
+    unavailable: claim({ id: 'missing-proof-source' }, unavailable), alternatives: [claim(assistant, tried)],
+    exhausted: claim(assistant, exhausted), decision: claim(assistant, need) };
+  const reopened = await fixture(t, () => '不得续跑。', () => 'pause', { sessionControls: true });
+  const { sessionFile } = await reopened.rpc('get_state');
+  const file = join(dirname(sessionFile), 'synthetic-corrupt-proof.jsonl');
+  await writeFile(file, journal.map(row => JSON.stringify(row)).join('\n') + '\n');
+  await reopened.rpc('switch_session', { sessionPath: file });
+  await reopened.reload();
+  reopened.expectLoopStatus('● 自动续跑：等待记录损坏，已暂停', 'loop-to-done.result');
+  assert.equal(reopened.notifications().filter(n => /等待记录损坏/.test(n)).length, 1);
+  assert.equal(judgeCount(reopened), 0);
+  assert.deepEqual(reopened.requests, []);
+  assert.equal((await readFile(file, 'utf8')).trim().split('\n').length, journal.length);
 });
 
 test('#4 B9 wait evidence: a rich proof cannot save a question after work is reopened', async t => {

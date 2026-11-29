@@ -26,8 +26,8 @@ verify：依据不完整、用户指令可能冲突或仅需核实目标与边�
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
-涉及替代路线、外部前提或缺少必要材料的 wait-human 与 blocked 共用四项证明：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
-wait-human：若最近 assistant 正文实际确认获准的独立工作全部结束，且只剩一个具体的真人决定，给 goal、exhausted 和 need（引同一条最近 assistant 的实际原句；exhausted 可引用有实测佐证的完整句中的耗尽分句）。不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。涉及替代路线、外部前提或必要材料时，仍给上述完整证明；prerequisite 要说明只有用户本人能够决定或提供材料，need 可与其相同。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
+wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（实际缺失的必要外部前提）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。可引用以逗号或分号分隔的完整分句，末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
+wait-human：必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
 
@@ -144,7 +144,10 @@ export function policy(config: LoopConfig): string {
 type Status = "stopped" | "on" | "off" | "completed" | "blocked";
 type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Omit<Guidance, "cycle" | "sessionId"> };
 type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; needQuote?: string; cycle?: string; sessionId: string };
-type Waiting = { goal: string; need: string; question?: { id: string; quote: string }; through: string };
+type WaitProof = { requirement: Citation; prerequisite: Citation; unavailable: Citation; alternatives: Citation[];
+  exhausted: Citation; decision: Citation };
+const citationOnly = ({ id, quote }: Citation): Citation => ({ id, quote });
+type Waiting = { goal: string; need: string; question?: Citation; through: string; proof?: WaitProof };
 type Decision = { status: Status; text: string; guidance?: Guidance; humanReply?: string }
   | { status: "on"; quiet: true } | { status: "on"; waiting: Waiting | null; humanReply?: string; reevaluate?: true };
 const BLOCK_VERIFICATION = "对照已有交付与验证，核实尚缺或冲突的一项：必要前提、现有工具与授权、替代路线和实际结果、独立工作或谁能解除。只补查缺口，不要重复汇总。";
@@ -198,13 +201,31 @@ function readWait(branch: ReturnType<ExtensionContext["sessionManager"]["getBran
   // A row that still records a wait but no longer binds to the rows it cites is
   // neither absent nor approved; it may not stand in for either of them.
   if (!isRecord(entry.data.waiting)) return { kind: "corrupt" };
-  const { goal, need, question, through } = entry.data.waiting;
+  const { goal, need, question, through, proof } = entry.data.waiting;
   if (typeof goal !== "string" || typeof need !== "string" || typeof through !== "string") return { kind: "corrupt" };
-  const has = (id: string, role: "user" | "assistant") => branch.some(e => e.id === id && e.type === "message" && e.message.role === role);
-  if (!has(goal, "user") || !has(through, "user") || !has(need, "assistant")) return { kind: "corrupt" };
-  if (question === undefined) return { kind: "valid", waiting: { goal, need, through } };
-  if (isRecord(question) && typeof question.id === "string" && typeof question.quote === "string" && has(question.id, "assistant")) {
-    return { kind: "valid", waiting: { goal, need, through, question: { id: question.id, quote: question.quote } } };
+  const source = (id: unknown, role: "user" | "assistant") => branch.find(e => e.id === id && e.type === "message" && e.message.role === role);
+  if (!source(goal, "user") || !source(through, "user") || !source(need, "assistant")) return { kind: "corrupt" };
+  const citation = (c: unknown, role: "user" | "assistant", verifyQuote = true): c is Citation => {
+    if (!isRecord(c) || typeof c.id !== "string" || typeof c.quote !== "string") return false;
+    const row = source(c.id, role);
+    if (row?.type !== "message") return false;
+    if (!verifyQuote) return true; // Pre-proof WAIT rows keep their original restore rules.
+    const content = row.message.content;
+    const text = typeof content === "string" ? content : content.filter(p => p.type === "text").map(p => p.text).join("\n");
+    return !!c.quote.trim() && redact(text).includes(c.quote);
+  };
+  if (proof === undefined) {
+    if (question === undefined) return { kind: "valid", waiting: { goal, need, through } };
+    if (citation(question, "assistant", false)) return { kind: "valid", waiting: { goal, need, through, question: citationOnly(question) } };
+  } else if (citation(question, "assistant") && question.id === need && isRecord(proof)) {
+    const { requirement, prerequisite, unavailable, alternatives, exhausted, decision } = proof;
+    if (citation(requirement, "user") && citation(prerequisite, "assistant") && citation(unavailable, "assistant")
+      && Array.isArray(alternatives) && alternatives.length > 0 && alternatives.every(c => citation(c, "assistant"))
+      && citation(exhausted, "assistant") && citation(decision, "assistant")) {
+      return { kind: "valid", waiting: { goal, need, through, question: citationOnly(question),
+        proof: { requirement: citationOnly(requirement), prerequisite: citationOnly(prerequisite), unavailable: citationOnly(unavailable),
+          alternatives: alternatives.map(citationOnly), exhausted: citationOnly(exhausted), decision: citationOnly(decision) } } };
+    }
   }
   return { kind: "corrupt" };
 }
@@ -222,6 +243,8 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   let partialGoals = false;
   const branch = ctx.sessionManager.getBranch();
   const waiting = waitingOn(branch, sessionId, cycle);
+  // Proof stays in the local record; don't duplicate its quotes in the model budget.
+  const waitContext = waiting && { goal: waiting.goal, need: waiting.need, question: waiting.question, through: waiting.through };
   const humanReplies = new Set<string>();
   for (const e of branch) {
     if (e.type === "custom" && e.customType === WAIT && isRecord(e.data)
@@ -262,7 +285,7 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     if (r) r.guidance = { action: g.action, goal: g.goal, route: g.route, scope: g.scope };
   }
   const selected = new Map<string, Row>();
-  let budget = budgetChars - JSON.stringify({ partialGoals: false, waiting, rows: [] }).length;
+  let budget = budgetChars - JSON.stringify({ partialGoals: false, waiting: waitContext, rows: [] }).length;
   const take = (r: Row | undefined, limit = budget, expand = false) => {
     if (!r) return;
     const previous = selected.get(r.id);
@@ -314,10 +337,10 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
   for (const r of rows.toReversed()) take(r);
   const view = {
     partialGoals: partialGoals || goals.some(r => !selected.has(r.id) || selected.get(r.id)?.partial),
-    waiting,
+    waiting: waitContext,
     rows: rows.flatMap(r => selected.get(r.id) ?? []),
   };
-  return { view, cycle, sessionId, delivered, humanReplies, branchRows: rows };
+  return { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows: rows };
 }
 
 // A failed request ends its run, so the newest assistant message tells whether that turn moved at all.
@@ -1148,7 +1171,7 @@ function hasRepeatedActionKey(json: string): boolean {
   return false;
 }
 
-function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies, branchRows }: ReturnType<typeof snapshot>): Decision {
+function decision(raw: string, { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows }: ReturnType<typeof snapshot>): Decision {
   const json = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
   const v: unknown = JSON.parse(json);
   if (!isRecord(v) || hasRepeatedActionKey(json)) throw Error("invalid supervisor action");
@@ -1187,7 +1210,6 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
   const latest = view.rows.findLast(r => r.role === "assistant");
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
   const noWork = (s: string) => /无(?:其他|剩余)可独立|没有(?:其他|剩余|任何)可独立|no (?:other |remaining )?independent|all independent .* (?:completed|verified)/i.test(s);
-  const waiting = view.waiting;
   const matchingQuestion = (source: Row | undefined, question: Citation | undefined, evidence: "actual" | "legacy" | ProofSpan[] = "actual") => {
     if (!source || source.partial || !question || question.id !== source.id || question.quote.length > 240) return;
     const statements = evidence === "legacy" ? clauses(source.text)
@@ -1616,28 +1638,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const currentDecision = current && action === "wait-human" ? decisionProse(current.text) : undefined;
     if (current && (currentDecision ? currentDecision.findings("proof").some(p => workFinding(p) && work(p))
       : actualSpans(current.text).some(work))) return independent;
+    const laterFact = action === "blocked" ? laterProof : (id: string, offset: number, check: (p: ProofCitation) => boolean) =>
+      branchRows.slice(branchIndex.get(id)!).some(r => r.role === "assistant" && (r.partial
+        || decisionProse(r.text).findings("contradiction").some(p => (r.id !== id || p.start >= offset) && check({ id: r.id, ...p }))));
 
-    // A pure decision can be evidenced entirely in the latest report. Do not
-    // let a failed or partial richer prerequisite/route proof fall back here.
-    const hasBlockProof = ["requirement", "anchor", "prerequisite", "unavailable", "alternatives", "recovery", "resolver", "resolverActor"]
-      .some(key => Object.hasOwn(v, key));
-    if (action === "wait-human" && !hasBlockProof) {
-      if (!goal || view.partialGoals || !lastUser || !current || !currentDecision) return VERIFY_SCOPE;
-      const { actual, findings } = currentDecision;
-      const need = decisionCitation(current, actual, v.need);
-      const exhausted = exhaustionSpan(current, actual, v.exhausted);
-      const boundQuestion = decisionCitation(current, actual, v.question);
-      if (!need || !neededObject(need.quote) || !exhausted || (v.question !== undefined && !boundQuestion)
-        || findings("contradiction").some(p => workContradictsExhaustion(p, exhausted.end, need))) return VERIFY_SCOPE;
-      const question = boundQuestion && { id: boundQuestion.id, quote: boundQuestion.quote };
-      if (question && matchingQuestion(current, question, actual)?.need === need.quote) {
-        return { status: "on", waiting: { goal: goal.id, need: need.id, question, through: lastUser.id } };
-      }
-      if (history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id && g.needQuote === need.quote
-        && branchRows.some(r => r.id === g.route && !r.partial && decisionProse(r.text).actual.some(s => s.quote === need.quote)))) return WAIT_FOR_ACTIVITY;
-      return { status: "on", text: "若确实只差用户决定，请提出最小的一个具体问题，再等用户作答。",
-        guidance: { action: "ask-human", goal: goal.id, route: need.id, needQuote: need.quote, cycle, sessionId } };
-    }
     const requirement = citeProof(v.requirement, "user");
     let prerequisite = citeProof(v.prerequisite, "assistant");
     let unavailable = citeProof(v.unavailable, "assistant");
@@ -1771,7 +1775,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       return blockGuidance;
     };
     if (!requirement || view.partialGoals || !lastUser || !latest || latest.partial
-      || (replacement && requirement.id === replaced.id)
+      || humanReplies.has(requirement.id) || (replacement && requirement.id === replaced.id)
       || !prerequisite || !unavailable || !exhausted || !Array.isArray(v.alternatives) || !v.alternatives.length) return verifyBlock();
     if (prerequisite.id === unavailable.id && prerequisite.start === unavailable.start && prerequisite.end === unavailable.end) {
       const parts = subCitations(prerequisite, true);
@@ -1790,6 +1794,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     if (!reports.every(c => before(lastUser.id, c.id) && !questionSource(c)) || new Set(reports.map(c => withoutSeparator(c.quote))).size !== reports.length
       || reports.some((c, i) => reports.slice(i + 1).some(d => overlaps(c, d)))) return verifyBlock();
     if (!related(anchor, requirement.quote, prerequisite.quote) || (recovery && !related(anchor, recovery.quote))) return verifyBlock();
+    // A report that already delivers this exact requested item conflicts with
+    // waiting on its prerequisite. Verify the conflict before asking or waiting.
+    const requested = requirementBinding(requirement.quote, false)?.object;
+    if (action === "wait-human" && requested && laterFact(requirement.id, requirement.end, p => observed(p.quote)
+      && deliveryEvidence(p.quote)?.object === requested)) return verifyBlock();
     // A retention obligation is not proof that creating a new output is
     // necessary. The prerequisite must name the retained object itself.
     const retained = withoutSeparator(requirement.quote).match(/^(?:请\s*)?(?:保留|留存|归档|retain\s+|archive\s+|preserve\s+)(.+)$/i)?.[1];
@@ -1805,7 +1814,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     const explicitUnavailable = proofSpans(unavailable.quote, true).some(p => related(anchor, p.quote) && unavailableFact(p.quote));
     const requiredMaterial = materialNeed.exec(withoutSeparator(prerequisite.quote));
     const userPrerequisite = related(anchor, prerequisite.quote) && (
-      /^(?:只|仅)需(?:要)?(?:由)?用户本人/.test(prerequisite.quote) && decisionNeed.test(prerequisite.quote)
+      /^(?:只差用户本人决定|(?:只|仅)需(?:要)?(?:由)?用户本人)/.test(prerequisite.quote) && !!neededObject(prerequisite.quote)
       || !!requiredMaterial
       || /必须由用户本人(?:决定|确认|选择|批准|授权)|\b(?:only the user can|must be (?:approved|confirmed|authorized) by the user)\b/i.test(prerequisite.quote));
     const actor = v.resolverActor;
@@ -1928,7 +1937,7 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
     // Exhaustion does not erase an unresolved route, even if the latest
     // message only states recovery. Close it only with a later cited result
     // for the same route; an ambiguous route name is not proof of resolution.
-    const hasOpenRoute = laterProof(goal.id, goal.text.length, p => {
+    const hasOpenRoute = laterFact(goal.id, goal.text.length, p => {
       if (!untestedAlternative(p.quote)) return false;
       const name = openRoute(p.quote);
       return !name || !routeResults.some(({ route, citation }) => route === name
@@ -1943,23 +1952,27 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       });
     const hasCompetingResolver = branchRows.slice(branchIndex.get(goal.id)! + 1).some(r =>
       r.role === "assistant" && !r.partial && actualSpans(r.text).some(p => competingResolver(p.quote)));
-    if (hasOpenRoute || hasCompetingResolver || laterProof(exhausted.id, exhausted.end, p => unfinished(p.quote))) return verifyBlock();
+    if (hasOpenRoute || hasCompetingResolver || laterFact(exhausted.id, exhausted.end, p => unfinished(p.quote))) return verifyBlock();
     const reopened = (s: string) => (hasSoftwareFallback && /软签名(?:通过|成功)/.test(s))
       || ((related(anchor, s) || (hasSoftwareFallback && /软签名/.test(s)))
         && /已(?:经)?(?:重新)?(?:上线|接通|可用|获准|通过|成功|恢复)|现已|已可|(?:复验|复测|验证|验收|测试)(?:已)?通过|不再(?:需要|依赖)|\b(?:now (?:available|online|authorized|possible|works)|no longer required|passed|succeeded)\b/i.test(s));
     const firstCondition = reports.reduce((first, c) => c !== exhausted
       && (c.id === first.id ? c.start < first.start : before(c.id, first.id)) ? c : first, prerequisite);
-    if (laterProof(firstCondition.id, firstCondition.start, p => !(p.id === recovery?.id && sameExtent(p, recovery))
+    if (laterFact(firstCondition.id, firstCondition.start, p => !(p.id === recovery?.id && sameExtent(p, recovery))
       && reopened(p.quote))) return verifyBlock();
     if (userPrerequisite) {
-      const need = citeProof(v.need ?? v.prerequisite, "assistant");
+      const citeDecision = (ref: unknown) => {
+        const source = isRecord(ref) ? row(ref.id, "assistant") : undefined;
+        return source && decisionCitation(source, decisionProse(source.text).actual, ref);
+      };
+      const need = action === "wait-human" ? citeDecision(v.need ?? v.prerequisite) : citeProof(v.need ?? v.prerequisite, "assistant");
       if (!need || !related(anchor, need.quote) || questionSource(need) || !before(lastUser.id, need.id)) return verifyBlock();
       const material = materialNeed.exec(withoutSeparator(need.quote));
+      const decisionObjectNeeded = neededObject(need.quote);
+      const prerequisiteObject = neededObject(prerequisite.quote);
       if (requiredMaterial ? !material || decisionObject(material[1]) !== decisionObject(requiredMaterial[1])
-        : !neededObject(need.quote)) return verifyBlock();
+        : !decisionObjectNeeded || (prerequisiteObject !== undefined && prerequisiteObject !== decisionObjectNeeded)) return verifyBlock();
       if (action === "wait-human") {
-        const source = row(need.id, "assistant")!;
-        if (!decisionCitation(source, decisionProse(source.text).actual, need)) return verifyBlock();
         const needIndex = branchIndex.get(need.id)!;
         const exhaustedIndex = branchIndex.get(exhausted.id)!;
         const first = Math.min(needIndex, exhaustedIndex);
@@ -1972,6 +1985,10 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
       }
       // A visible question is evidence even if the candidate omits its citation.
       // A quoted or example question is not a question that was sent.
+      if (action === "wait-human" && v.question !== undefined) {
+        const cited = citeDecision(v.question);
+        if (!cited || !before(lastUser.id, cited.id) || !questioned(cited.quote)) return verifyBlock();
+      }
       let question: Citation | undefined;
       for (const r of branchRows.slice(branchIndex.get(lastUser.id)! + 1).reverse()) {
         if (r.role !== "assistant" || r.partial) continue;
@@ -1979,7 +1996,11 @@ function decision(raw: string, { view, cycle, sessionId, delivered, humanReplies
         question = actual.map(p => ({ id: r.id, quote: p.quote })).find(q => matchingQuestion(r, q, actual)?.need === need.quote);
         if (question) break;
       }
-      if (question) return { status: "on", waiting: { goal: goal.id, need: question.id, question, through: lastUser.id } };
+      if (question) {
+        const proof: WaitProof = { requirement: citationOnly(requirement), prerequisite: citationOnly(prerequisite),
+          unavailable: citationOnly(unavailable), alternatives: alternatives.map(citationOnly), exhausted: citationOnly(exhausted), decision: citationOnly(need) };
+        return { status: "on", waiting: { goal: goal.id, need: question.id, question, through: lastUser.id, proof } };
+      }
       // Don't enter a wait no reply can resolve. Dedup the specific decision,
       // not the goal: another decision for that goal still needs its own question.
       if (history.some(([, g]) => g.action === "ask-human" && g.goal === goal.id && g.needQuote === need.quote
