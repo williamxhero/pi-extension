@@ -664,7 +664,7 @@ test('bounds an authorized detour once across resume, then redirects expanded wo
 });
 
 test('B8 narrow deduplicates fresh reports with no route before and after resume', async t => {
-  for (const resume of [false, true]) await t.test(resume ? 'resumed session' : 'live session', async t => {
+  for (const mode of ['live', 'resume', 'reload']) await t.test(`${mode} session`, async t => {
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
     const firstEvidence = new Set();
@@ -675,20 +675,23 @@ test('B8 narrow deduplicates fresh reports with no route before and after resume
       const evidence = progress.at(-1).id;
       if (progress.length >= 3) { await release.promise; return '{"action":"quiet"}'; }
       firstEvidence.add(evidence);
-      if (resume && progress.length === 2 && !held) { held = true; entered.resolve(); await release.promise; }
+      if (mode !== 'live' && progress.length === 2 && !held) { held = true; entered.resolve(); await release.promise; }
       return JSON.stringify({ action: 'narrow', goal: goal.id, scope: goal.id, evidence });
-    });
+    }, { sessionControls: mode === 'reload' });
     try {
       await pi.prompt('/loop-to-done');
       await pi.prompt('交付并验证导出功能；授权仅调整 Atlas 的最小接口。');
       await pi.received(2);
       assert.match(pi.requests[1], /只做.*当前任务.*验证/);
-      if (resume) {
-        await Promise.race([entered.promise, delay(6_000, undefined, { ref: false }).then(() => assert.fail('no judgment before switching sessions'))]);
-        const { sessionFile } = await pi.rpc('get_state');
-        await pi.rpc('new_session');
-        await pi.rpc('switch_session', { sessionPath: sessionFile });
-        pi.expectLoopStatus('● 自动续跑：已开启');
+      if (mode !== 'live') {
+        await Promise.race([entered.promise, delay(6_000, undefined, { ref: false }).then(() => assert.fail('no judgment before session transition'))]);
+        if (mode === 'reload') await pi.reload();
+        else {
+          const { sessionFile } = await pi.rpc('get_state');
+          await pi.rpc('new_session');
+          await pi.rpc('switch_session', { sessionPath: sessionFile });
+          pi.expectLoopStatus('● 自动续跑：已开启');
+        }
       }
       await pi.received(3);
       await pi.prompt('/stop-loop-to-done', 'followUp');
@@ -754,6 +757,68 @@ test('B8 stale narrow checks intervening actual detour facts before dedup', asyn
         assert.equal(note.details?.guidance?.scope, undefined, 'return-to-goal does not record an authorization');
       } else assert.deepEqual(note.details ?? {}, {}, 'no new detour guidance or authorization');
     } finally { held.resolve(); }
+  });
+});
+
+test('B8 route recheck uses current findings about the cited detour', async t => {
+  const task = '交付并验收月报排版；只允许为此微调 Azul 的列宽样式。';
+  const basis = '实测：没有 Azul 的列宽样式，月报排版会截断长标题。';
+  const growth = '实测：Azul 已把改动范围扩大到整套版式，并新增独立交付模板册。';
+  const continuedGrowth = '实测：Azul 已把改动范围扩大到季度汇总模板。';
+  const correction = '复核：Azul 的改动范围已恢复到月报所需的列宽样式。';
+  const routine = '月报样张已保存，验收还在进行。';
+  const next = '请继续推进。';
+  const verify = '先核实这条路线是否为当前任务所需，以及用户允许做到哪里。';
+  const back = '先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。';
+  const longNote = '附录样张保留原来的版式。'.repeat(340);
+  for (const [name, steps] of [
+    ['latest same-route correction cancels old growth', [[growth], [correction, next]]],
+    ['later correction in the same report cancels old growth', [[`${growth}${correction}`, next]]],
+    ['uncertain same-route correction supersedes old growth', [[growth], ['复核：Azul 的改动范围可能已恢复到列宽样式，尚未核实。', verify]]],
+    ['unresolved necessity after old growth still requires verification', [[growth], ['实测：月报排版不再依赖 Azul 的列宽样式。', verify]]],
+    ['an ungrounded return target cannot clear old growth', [[growth], ['复核：Azul 的改动范围已恢复到样张合集。', verify]]],
+    ['an unrelated correction does not cancel actual growth', [[growth], [correction.replace('Azul', 'Siena'), back]]],
+    ['unrelated partial row does not trigger verification', [[`Siena 的附录样张已保存。${longNote}`, next, true]]],
+    ['unrelated redacted row does not trigger verification', [['Azul 的列宽样张已保存。Siena 的附录内容：[redacted]。', next]]],
+    ['partial same-route growth requires verification', [[`${growth}${longNote}`, verify, true]]],
+    ['redacted same-route scope requires verification', [['Azul 的改动范围：[redacted]。', verify]]],
+    ['repeated stale judgment after redirect cannot narrow; new growth can redirect', [
+      [growth, back], [routine, next], [growth, next], [continuedGrowth, back], [correction, next], [growth, back], [routine, next],
+    ]],
+  ]) await t.test(name, async t => {
+    const release = Promise.withResolvers();
+    const judgments = [];
+    const pi = await fixture(t, (_prompt, i) => i === 1 ? basis : steps[i - 2]?.[0] ?? routine, async v => {
+      const [goal] = rows(v, 'user');
+      const [route, ...later] = rows(v, 'assistant');
+      if (later.length > steps.length) { await release.promise; return '{"action":"quiet"}'; }
+      const verdict = { action: 'narrow', goal: goal.id, scope: goal.id, route: route.id, evidence: route.id };
+      judgments.push({ verdict, latest: later.at(-1) ?? route });
+      return JSON.stringify(later.length && !steps[later.length - 1][1] ? { action: 'continue', goal: goal.id } : verdict);
+    });
+    try {
+      await pi.prompt('/loop-to-done');
+      await pi.prompt(task);
+      await pi.received(steps.length + 2);
+      await pi.prompt('/stop-loop-to-done', 'followUp');
+      assert.match(pi.requests[1], /只做.*当前任务.*验证/);
+      assert.equal(judgments.length, steps.length + 1);
+      const notes = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor');
+      assert.deepEqual(pi.requests.slice(2), steps.map(([, want]) => want ?? next));
+      assert.equal(notes.filter(e => e.details?.guidance?.action === 'narrow').length, 1);
+      assert.deepEqual(notes.filter(e => e.details?.guidance?.action === 'redirect').map(e => ({
+        goal: e.details.guidance.goal, route: e.details.guidance.route, scope: e.details.guidance.scope,
+      })), steps.filter(([, want]) => want === back).map(() => ({
+        goal: judgments[0].verdict.goal, route: judgments[0].verdict.route, scope: undefined,
+      })), 'a redirect stays on the cited goal and route and records no authorization');
+      for (const [i, [report, , partial]] of steps.entries()) {
+        const { verdict, latest } = judgments[i + 1];
+        assert.deepEqual(verdict, judgments[0].verdict, 'the judge deliberately keeps the exact old citations');
+        assert.notEqual(latest.id, verdict.route);
+        assert.equal(latest.text, partial ? report.slice(0, 3600) : report);
+        assert.equal(!!latest.partial, !!partial);
+      }
+    } finally { release.resolve(); }
   });
 });
 
