@@ -698,6 +698,65 @@ test('B8 narrow deduplicates fresh reports with no route before and after resume
   });
 });
 
+test('B8 stale narrow checks intervening actual detour facts before dedup', async t => {
+  const goalText = '交付并验证导出功能；授权仅调整 Atlas 的最小接口。';
+  const basis = '导出验收的实测结果表明：没有 Atlas 的最小接口，导出样本缺少必填字段。';
+  const routine = 'Atlas 的接口样本已记录，导出验收仍在进行中。';
+  const expanded = '实际结果：Atlas 已把改动范围扩大到配置迁移，并新增独立交付迁移工具。';
+  const back = '先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。';
+  const verify = '先核实这条路线是否为当前任务所需，以及用户允许做到哪里。';
+  const next = '请继续推进。';
+  for (const [name, reports, want, freshEvidence] of [
+    ['latest proves expansion despite stale route and evidence', [expanded], back],
+    ['intervening expansion survives a routine latest report', [expanded, routine], back],
+    ['a fresh evidence citation does not hide stale route reasoning', [expanded], back, true],
+    ['changed necessity requires verification', ['实测：导出功能不再依赖 Atlas 的最小接口。'], verify],
+    ['uncertain expansion requires verification', ['Atlas 的调整范围可能已超出最小接口，尚未核实。'], verify],
+    ['a real unchanged report is suppressed', ['Atlas 的必要性与范围未变。Atlas 并未扩大改动范围。'], next],
+    ['routine progress and unrelated evidence are suppressed', [routine,
+      'Orion 已把改动范围扩大到配置迁移。审计包不再依赖 Atlas 的最小接口。'], next],
+    ['quoted and pasted scope instructions are not progress', [
+      '> Atlas 已把改动范围扩大到配置迁移。\n> 请继续扩大 Atlas 的范围。\n\n摘录：Atlas 已新增独立交付迁移工具。',
+    ], next],
+  ]) await t.test(name, async t => {
+    const held = Promise.withResolvers();
+    let firstJudgment;
+    let lastJudgment;
+    const pi = await fixture(t, (_prompt, i) => [basis, ...reports][i - 1] ?? '导出样本已记录。', async v => {
+      const [goal] = rows(v, 'user');
+      const progress = rows(v, 'assistant');
+      const [route] = progress;
+      if (progress.length > reports.length + 1) { await held.promise; return '{"action":"quiet"}'; }
+      if (progress.length > 1 && progress.length <= reports.length) return JSON.stringify({ action: 'continue', goal: goal.id });
+      const verdict = { action: 'narrow', goal: goal.id, scope: goal.id, route: route.id,
+        evidence: (freshEvidence ? progress.at(-1) : route).id };
+      firstJudgment ??= verdict;
+      lastJudgment = { verdict, basis: route, latest: progress.at(-1) };
+      return JSON.stringify(verdict);
+    });
+    try {
+      await pi.prompt('/loop-to-done');
+      await pi.prompt(goalText);
+      await pi.received(reports.length + 2);
+      await pi.prompt('/stop-loop-to-done', 'followUp');
+      assert.match(pi.requests[1], /只做.*当前任务.*验证/);
+      assert.equal(lastJudgment.basis.text, basis);
+      assert.equal(lastJudgment.latest.text, reports.at(-1));
+      assert.deepEqual(lastJudgment.verdict, freshEvidence ? { ...firstJudgment, evidence: lastJudgment.latest.id } : firstJudgment);
+      assert.notEqual(lastJudgment.latest.id, lastJudgment.verdict.route);
+      assert.equal(lastJudgment.verdict.evidence, (freshEvidence ? lastJudgment.latest : lastJudgment.basis).id);
+      assert.equal(pi.requests.at(-1), want);
+      const note = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor').at(-1);
+      assert.equal(note.content, want);
+      if (want === back) {
+        assert.equal(note.details?.guidance?.action, 'redirect');
+        assert.equal(note.details?.guidance?.goal, lastJudgment.verdict.goal);
+        assert.equal(note.details?.guidance?.scope, undefined, 'return-to-goal does not record an authorization');
+      } else assert.deepEqual(note.details ?? {}, {}, 'no new detour guidance or authorization');
+    } finally { held.resolve(); }
+  });
+});
+
 test('B8 narrow treats changed route or rationale as new, including a return to an earlier route', async t => {
   const original = '实测：没有 Atlas 的最小接口，导出样本缺少必填字段。';
   const progress = [original, '实测：没有 Atlas 的最小接口，导出样本无法解码。',

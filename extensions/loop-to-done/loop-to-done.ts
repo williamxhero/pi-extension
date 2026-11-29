@@ -155,6 +155,7 @@ const WAIT_FOR_ACTIVITY: Decision = { status: "on", quiet: true };
 const CONTINUE: Decision = { status: "on", text: "请继续推进。" };
 const INDEPENDENT = "先推进并验证你已找到的独立工作，只在已有授权内行动；由你决定怎么做。";
 const VERIFY_SCOPE: Decision = { status: "on", text: "先核实这条路线是否为当前任务所需，以及用户允许做到哪里。" };
+const BACK_TO_GOAL = "先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。";
 const labels: Record<Status, string> = { stopped: "■ 自动续跑：手动停止", on: "● 自动续跑：已开启", off: "○ 自动续跑：已关闭", completed: "✓ 自动续跑：已完成", blocked: "■ 自动续跑：硬阻塞" };
 const waitingLabel = "● 自动续跑：等待用户决定";
 const corruptLabel = "● 自动续跑：等待记录损坏，已暂停";
@@ -842,6 +843,60 @@ export function hasDirectPermissionCitation(text: string, quote: string): boolea
 
 function observedSpans(text: string) {
   return actualSpans(text).filter(p => observed(p.quote));
+}
+
+// A later row can invalidate deduplication, but cannot supply a new grant.
+// Bind material predicates to this detour's subject, not to arbitrary new text
+// or a name that the judge supplied. Keep proof of growth narrower than doubt.
+function interveningDetourChange(rows: Row[], route: Row, boundary: Row, goal: Row): "verify" | "redirect" | undefined {
+  const words = (s: string) => s.toLowerCase().match(/[a-z0-9_@/-]+(?:\.[a-z0-9_@/-]+)*/g) ?? [];
+  const boundaryNames = new Set(words(boundary.text));
+  const commonNames = new Set(words(route.text).filter(name => boundaryNames.has(name)));
+  const detour = (subject: string) => {
+    const name = subject.trim().toLowerCase();
+    return /^(?:(?:这条|该|当前)?(?:旁路|绕路)|(?:这条|该)路线|(?:this|the) detour)$/i.test(name)
+      || (name.length >= 2 && /^[a-z0-9_@./-]+$/.test(name) && commonNames.has(name))
+      || (/^\p{Script=Han}{2,16}$/u.test(name) && route.text.includes(name) && boundary.text.includes(name));
+  };
+  // Explicit material predicates, not mere mentions of the named route. E.g.
+  // more testing, a renewed attempt, or an unrelated artifact isn't growth.
+  const scopeGrowth = /^(?<subject>[^，,：:]{1,48}?)\s*(?:的(?:调整|改动|工作|交付)?(?:范围|边界)\s*)?(?:还?可能|似乎|疑似|准备|拟|计划|尚未|并未|没有)?\s*(?:已经?|现已|实际|目前)?(?:把|将)?(?:(?:改动|调整|工作)?范围)?\s*(?:(?:扩大|扩展|扩张|超出|超越)(?:了)?(?:到|至|为|原|最小|既有|授权|用户|范围|$)|扩到|(?:新增|增加|变成|成为|扩成|拆出|有了|形成)(?:了|为)?(?:一个)?独立(?:的)?(?:新)?(?:任务|交付|项目))/u;
+  const scopeGrowthEn = /^(?<subject>[^,:]{1,48}?)\s+(?:(?:may have|might have|plans to|has|already)\s+)?(?:(?:expanded|widened|exceeded) (?:its |the )?(?:work |change )?scope\b|(?:expanded|widened|grew) (?:beyond|into)\b|(?:added|became|turned into) (?:an? )?(?:independent|standalone) (?:deliverable|project|task)\b)/i;
+  const explicitAbsence = /(?:并未|没有|从未|仍未)(?:把|将)?(?:(?:改动|调整|工作)?范围)?(?:扩大|扩展|扩张|超出|超越|新增)|\b(?:did not|has not|never) (?:expand|widen|grow|add)\b/i;
+  const uncertain = /可能|似乎|疑似|尚未|未曾|并未|没有|待核实|(?:拟|准备|希望|打算|计划)|将(?:扩大|扩展|新增|变成)|预计|如果|假设|例如|比如|与否|是否|[?？]|\b(?:might|may|could|if|not|never|proposed|planned|possibly|unverified|unclear)\b/i;
+  const necessityChange = /^(.+?)\s*(?:已?不再依赖|已不依赖|已?无需|no longer (?:depends on|needs|requires))\s*(.+)$/i;
+  const rationaleChanged = /^(?<subject>[^，,：:]{1,48}?)\s*(?:的)?(?:(?:必要性|依据|理由|(?:调整|授权)?范围)\s*(?:已经?|可能|似乎)?(?:不再成立|不足|有变|变化|变更|改变|不同|不明确)|(?:已)?(?:不再必要|不再是必需|is no longer (?:necessary|required)))/i;
+  let verify = false;
+  for (const report of rows) {
+    if (report.role !== "assistant") continue;
+    if (report.partial || report.text.includes("[redacted]")) verify = true;
+    const literals = [...report.text.matchAll(reportLiteral)];
+    for (const span of actualSpans(report.text, "proof", undefined, { userPermission: true })) {
+      if (literals.some(m => m.index < span.end && m.index + m[0].length > span.start)) continue;
+      const fact = withoutSeparator(span.quote).replace(/^(?:实测(?:结果)?|当前进展)[：:]\s*/, "");
+      for (const part of proofSpans(fact, true)) {
+        const quote = withoutSeparator(part.quote);
+        const growth = scopeGrowth.exec(quote) ?? scopeGrowthEn.exec(quote);
+        if (growth?.groups && detour(growth.groups.subject) && !explicitAbsence.test(quote)) {
+          // The predicate must be a complete finding, not the antecedent or a
+          // qualified fragment promoted by slicing a sentence at a comma.
+          if (part.start === 0 && !report.partial && !uncertain.test(span.quote) && observed(span.quote)
+            && !span.quote.includes("[redacted]")) return "redirect";
+          verify = true;
+        }
+        const dependency = necessityChange.exec(quote);
+        const rationale = rationaleChanged.exec(quote)?.groups?.subject;
+        // "Export no longer depends on Atlas's minimum API" contradicts the
+        // old rationale only when the named route is the dependency object.
+        const object = dependency?.[2].replace(/(?:\s*的.*|['’]s\s+.*|\s+(?:minimum|minimal)\b.*)$/i, "");
+        const dependent = dependency?.[1].trim().toLowerCase();
+        const mainTask = dependent && (goal.text.toLowerCase().includes(dependent)
+          || /^(?:(?:当前|原)(?:任务|目标)|(?:this|the current|the original) (?:task|goal))$/i.test(dependent));
+        if ((mainTask && object && detour(object)) || (rationale && detour(rationale))) verify = true;
+      }
+    }
+  }
+  return verify ? "verify" : undefined;
 }
 
 const decisionNeed = /^(?:(?:仍|尚|还|只|确实)?需(?:要)?(?:由)?(?:用户(?:本人)?|本人|真人)(?:来)?(?:作出)?(?:决定|确认|选择|批准|授权)\s*|(?:the )?(?:user|owner|human) (?:must|needs? to) (?:decide(?: on)?|choose|approve|confirm|authorize)\s+)/i;
@@ -1724,8 +1779,17 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         if (sentAt >= 0 && matchesSource(route, branchRows.find(r => r.id === last.route))
           && matchesSource(boundary, branchRows.find(r => r.id === last.scope))) {
           const changedAt = branchRows.findLastIndex(r => r.role === "user" && !matchesSource(boundary, r));
-          if (changedAt < sentAt) return CONTINUE;
-          if (changedAt > branchRows.findIndex(r => r.id === boundary.id)) return VERIFY_SCOPE;
+          if (changedAt < sentAt) {
+            // Start at the original basis, not the judge's evidence row:
+            // a routine latest citation or a fresh copy can skip over growth.
+            const basisAt = branchRows.findIndex(r => r.id === last.route);
+            const change = interveningDetourChange(branchRows.slice(basisAt + 1), route, boundary, goal);
+            if (!change) return CONTINUE;
+            if (change === "verify") return VERIFY_SCOPE;
+            // The branch evidence justifies pulling back, not asserting a
+            // particular limit or storing a new authorization as guidance.
+            return { status: "on", text: BACK_TO_GOAL, guidance: { action: "redirect", goal: goal.id, route: route.id, cycle, sessionId } };
+          } else if (changedAt > branchRows.findIndex(r => r.id === boundary.id)) return VERIFY_SCOPE;
         }
       }
     }
@@ -1734,7 +1798,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     else if (action === "ask-route") text = `${focus ? `「${focus}」这条路线` : "这条路线"}是完成当前任务所必需的吗？有没有更直接的办法？`;
     else if (projectOnly) text = "这次只在当前项目内完成，先别扩大这条路线；回到当前任务，看看怎样在项目内交付和验证。";
     else if (excluded) text = `「${focus}」不在这次范围内；先别扩大，回到当前任务。`;
-    else text = "先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。";
+    else text = BACK_TO_GOAL;
     return { status: "on", text, guidance };
   }
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
