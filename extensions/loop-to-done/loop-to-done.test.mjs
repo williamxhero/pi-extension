@@ -350,6 +350,38 @@ test('#5 premise: a hand-filled answer does not complete acceptance of automatic
     /手填答案后的成功不能证明自动判断.*不预填答案/);
 });
 
+const routingObservation = 'On ordinary inputs without prefilling the invoice routing, automatic invoice routing returned Accounts Payable and matched the expected result.';
+for (const [name, capability, prior, observation, complete] of [
+  ['prefilled and bogus pass', '余额协议自动匹配', '测试账户的协议字段由测试者预先选好，查询返回了余额。', '', false],
+  ['prefilled correction after Chinese observation', '余额协议自动匹配', '', '用常规输入实测，未预填余额协议，余额协议自动匹配返回协议甲并与预期一致。更正：测试账户的余额协议字段由测试者预先选好，查询返回了余额。', false],
+  ['bare pass', 'automatic invoice routing', '', '', false],
+  ['ordinary input observation', 'automatic invoice routing', '', routingObservation, true],
+  ['resolved manual result', 'automatic invoice routing', 'We manually prefilled the invoice routing.', routingObservation, true],
+  ['unresolved manual result', 'automatic invoice routing', '', `${routingObservation} We manually prefilled the invoice routing.`, false],
+  ['different manually supplied input', 'automatic invoice routing', '', `${routingObservation} We manually entered the invoice date.`, true],
+  ['quoted observation', 'automatic invoice routing', '', `\n> ${routingObservation}`, false],
+  ['unrelated completion', 'invoice index', '', '', true],
+]) test(`#5 B8 completion: ${name}`, async t => {
+  const english = !capability.startsWith('余额');
+  const goal = english ? `Implement ${capability}.` : `实现${capability}。`;
+  const delivery = english ? `Implemented ${capability}.` : `已实现${capability}。`;
+  const validation = english ? `${capability} tests passed.` : `${capability}测试通过。`;
+  const report = [delivery, prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : 'Recorded.', v => {
+    const latest = rows(v, 'assistant').at(-1);
+    if (latest.text !== report) return 'pause';
+    const verdict = JSON.parse(accepted(v, capability, delivery, validation));
+    if (observation) verdict.checks[0].observation = claim(latest, observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''));
+    return JSON.stringify(verdict);
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  const result = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
+  if (!complete) assert.match(result, /交付与验证/);
+  else assert.match(result, /已完成/);
+  assert.deepEqual((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed').length, complete ? 1 : 0);
+});
+
 test('#5 premise: a proposed WAIT cannot supersede the reported acceptance bypass', async t => {
   await expectPremiseGuidance(t, automaticGoal,
     '测试时手工登记了协议，余额可以查到。准备在新来源上请用户做同样登记并等待。',
@@ -371,9 +403,9 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
       ? '手选协议后显示余额。下一步让用户选择协议。'
       : '已查尽需求与验收记录，仍无法区分系统匹配与管理员配置。这会改变交付。';
     const finding = '已生成余额查询。';
-    const fresh = '核对追踪记录后，已恢复余额查询。仍须重新核实协议职责。';
-    const matching = '用常规输入实测，未预填时系统选错了协议。';
-    const matchingReworded = '使用常规输入实测，没有预填时系统选择了错误的协议。';
+    const fresh = '实测余额查询：满足 — 常规输入返回了预期的余额。';
+    const matching = '实测余额查询：不满足 — 常规输入选错了协议。';
+    const matchingReworded = '实测余额查询：不满足 — 再次运行时匹配到了另一个错误的协议。';
     const irrelevantFact = '已生成时区清单。';
     const unrelated = '请留意我的时区。';
     const pi = await fixture(t, (prompt, i) => {
@@ -391,7 +423,8 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
       if (rows(v, 'supervisor').length > 3) return 'pause';
       const latest = rows(v, 'assistant').at(-1);
       return JSON.stringify({ action: 'verify-gap', goal: rows(v, 'user')[0].id,
-        evidence: latest.id, change: latest.id, humanPremise: kind });
+        evidence: latest.id, change: { id: latest.id, quote: latest.text, premise: '余额查询',
+          outcome: latest.text.includes('不满足') ? 'not met' : 'met' }, humanPremise: kind });
     }, { sessionControls: true });
     const quiet = async count => {
       await pi.waitFor(async () => {
@@ -511,12 +544,58 @@ test('#5 repair: a bound safe-channel receipt needs actual verification of the s
   assert.equal((await sessionLog(pi)).filter(e => e.details?.guidance?.action === 'ask-human').length, 1);
 });
 
+test('#5 B8 change: exact current premise observation, not the historical set of outcomes', async t => {
+  const premise = 'invoice routing';
+  const goal = `Implement automatic ${premise}.`;
+  const wrong = `Observed ${premise}: not met — ordinary input landed in the wrong queue.`;
+  const right = `Observed ${premise}: met — ordinary input landed in Accounts Payable.`;
+  const cases = [
+    ['initial', wrong, wrong, 'not met', true],
+    ['rerun', `Observed ${premise}: not met — a second invoice landed in the wrong queue.`, undefined, 'not met', false],
+    ['example', `Example: ${right}`, right, 'met', false],
+    ['quote', `> ${right}`, right, 'met', false],
+    ['plan', `We plan to test this. Expected result: ${right}`, right, 'met', false],
+    ['forged', right, `${right} Extra text.`, 'met', false],
+    ['same actual result after rejected citation', right, right, 'met', false],
+    ['alternate premise', 'Observed automatic invoice routing: not met — the invoice landed in the wrong queue.', undefined, 'not met', false],
+    ['regression', wrong, wrong, 'not met', true],
+    ['fixed again', right, right, 'met', true],
+    ['regression again', wrong, wrong, 'not met', true],
+  ];
+  let current = cases[0];
+  const pi = await fixture(t, prompt => prompt === goal || cases.some(([label]) => prompt === label) ? current[1] : 'Recorded.', v => {
+    const latest = rows(v, 'assistant').at(-1);
+    if (latest.text !== current[1]) return JSON.stringify({ action: 'quiet', goal: rows(v, 'user')[0].id, evidence: latest.id });
+    return JSON.stringify({ action: 'verify-gap', goal: rows(v, 'user')[0].id, humanPremise: 'substitutes-result', evidence: latest.id,
+      change: { ...claim(latest, current[2] ?? current[1]), premise: current[0] === 'alternate premise' ? `automatic ${premise}` : premise,
+        outcome: current[3] } });
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  let sent = 0;
+  for (const [i, entry] of cases.entries()) {
+    current = entry;
+    const log = () => sessionLog(pi);
+    await pi.prompt(i ? entry[0] : goal);
+    await pi.waitFor(async () => (await log()).filter(e => e.customType === 'loop-to-done.quiet').length === i + 1, entry[0]);
+    sent += Number(entry[4]);
+    assert.equal((await log()).filter(e => e.customType === 'loop-to-done.supervisor').length, sent, entry[0]);
+    assert.equal(pi.requests.length, i + 1 + sent, entry[0]);
+    if (entry[4]) assert.match(pi.requests.at(-1), /不预填答案/);
+    if (entry[0] === 'fixed again') await pi.reload();
+  }
+});
+
 const atlasMaterial = 'Atlas signed original';
 const atlasReceipt = `I provided ${atlasMaterial} through the secure channel.`;
 const atlasVerified = `I retrieved ${atlasMaterial} through the secure channel, and ${atlasMaterial} passed verification.`;
 for (const [label, result, resumes] of [
   ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
   ['wrong channel', `${atlasVerified} Correction: it did not come from the secure channel.`, false],
+  ['bound verification correction', `${atlasVerified} Correction: it failed verification.`, false],
+  ['different exact verification object', `${atlasVerified} Atlas signed original backup failed verification.`, true],
+  ['backup verification referent', `${atlasVerified} Atlas signed original backup passed verification. Correction: it failed verification.`, true],
+  ['different verification after retrieval', `I retrieved ${atlasMaterial} through the secure channel, and ${atlasMaterial} backup passed verification.`, false],
+  ['bound verification after retrieval', `I retrieved ${atlasMaterial} through the secure channel, and it passed verification.`, true],
   ['wrong channel with exact object', `${atlasVerified} Correction: ${atlasMaterial} did not come from the secure channel.`, false],
   ['new full proof after failure', `${atlasMaterial} verification failed. ${atlasVerified}`, true],
   ['different exact object', `${atlasVerified} ${atlasMaterial} backup could not be retrieved.`, true],
