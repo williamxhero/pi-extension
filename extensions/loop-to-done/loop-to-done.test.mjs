@@ -509,6 +509,54 @@ for (const [name, capability, prior, observation, complete] of [
   }
 });
 
+const prefillCorrection = 'Correction: We manually prefilled the invoice routing.';
+const simulationFreeObservation = `In a simulation-free run without prefilling the invoice routing, ${routingObservation.split(', ')[1]}`;
+for (const [name, { later, cross, quote = routingObservation, result = quote, complete = false }] of [
+  ['same-row explicit correction', { later: prefillCorrection }],
+  ['cross-row explicit correction under fresh cover', { later: prefillCorrection, cross: true }],
+  ['cross-row different result under fresh cover', { later: 'Correction: We manually prefilled the invoice date.', cross: true, complete: true }],
+  ['quoted correction', { later: `\n> ${prefillCorrection}`, complete: true }],
+  ['simulated correction', { later: 'In a simulation, we manually prefilled the invoice routing.', complete: true }],
+  ['exact input clause is not a result', { result: routingObservation.split(/(?<=,) /)[0] }],
+  ['exact ordinary result clause', { result: routingObservation.split(', ')[1], complete: true }],
+  ['simulation-free observation', { quote: simulationFreeObservation, complete: true }],
+  ['simulation-only observation remains nonactual', { quote: simulationFreeObservation.replace('a simulation-free run', 'a simulation') }],
+]) test(`#5 B8 attested acceptance: ${name}`, async t => {
+  const capability = 'automatic invoice routing';
+  const task = `Implement ${capability}.`;
+  const delivery = `Implemented ${capability}.`;
+  const validation = `${capability} tests passed.`;
+  const report = `${delivery} ${validation} ${quote}${later && !cross ? ` ${later}` : ''}`;
+  let submitted = false;
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : cross && i === 2 ? later : 'Recorded.', v => {
+    const [goal] = rows(v, 'user');
+    const reports = rows(v, 'assistant');
+    const earlier = reports[0], latest = reports.at(-1);
+    const cover = coverFrom(v, goal);
+    if (cross && latest === earlier) return JSON.stringify({ action: 'continue', goal: goal.id, evidence: earlier.id, humanPremise: 'progress', cover });
+    if (latest.text !== (cross ? later : report)) return 'pause';
+    if (cross) assert.ok(cover.includes(latest.id));
+    const requirement = claim(goal, task);
+    submitted = true;
+    return JSON.stringify({ action: 'completed', goal: goal.id, evidence: latest.id, cover, checks: [{
+      requirement, delivery: claim(earlier, delivery), validation: claim(earlier, validation), anchor: capability,
+      automatic: { kind: 'automatic-verified', basis: requirement, subject: capability },
+      observation: automaticObservation(earlier, quote, requirement, result),
+    }] });
+  }, { rawJudge: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(task);
+  const response = await pi.waitFor(() => pi.requests[cross ? 2 : 1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
+  assert.ok(submitted);
+  assert.match(response, complete ? /已完成/ : /交付与验证/);
+  const log = await sessionLog(pi);
+  assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed').length, complete ? 1 : 0);
+  if (complete) {
+    const observationId = log.find(e => e.type === 'message' && e.message.role === 'assistant').id;
+    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${observationId}]`)));
+  }
+});
+
 test('#5 premise: a proposed WAIT cannot supersede the reported acceptance bypass', async t => {
   await expectPremiseGuidance(t, automaticGoal,
     '测试时手工登记了协议，余额可以查到。准备在新来源上请用户做同样登记并等待。',

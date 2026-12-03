@@ -710,7 +710,7 @@ const measuredArtifact = (s: string) => !/\b(?:expected|predicted|example|if|not
   && /^(.+?)\s+(?:generated|produced|returned|measured|recorded|reported)\s+(?:an?\s+)?(?:[\w-]+\s+){0,3}(\d+(?:\.\d+)?)[ -]([a-z]+)\b/i.exec(s);
 const failedArtifact = /^(.+?)\s+(?:failed(?:\s+again)?|(?:is|was|remains)\s+(?:blocked|broken|unavailable))$/i;
 const failedAtStage = /^(.+?)\s+(?:still\s+)?(?:fails?|failed)\s+(?:at|during|in)\s+(?:the\s+)?(parsing|validation|authorization|authentication|serialization|upload|rendering)(?:\s+stage)?$/i;
-const simulatedFact = /^(?:in (?:a |the )?(?:simulation|mock run)\b|(?:simulation|mock run)[:：]|(?:仅在|在)(?:本次|该)?模拟(?:中|里)|模拟(?:结果|输出)[:：])/i;
+const simulatedFact = /^(?:in (?:a |the )?(?:simulation(?!-free run\b)|mock run)\b|(?:simulation|mock run)[:：]|(?:仅在|在)(?:本次|该)?模拟(?:中|里)|模拟(?:结果|输出)[:：])/i;
 const realRunSuffix = /[,，;；]\s*(?:(?:but|however)\s+)?(?:in (?:the )?(?:real|actual) run|(?:但|而)?(?:在)?(?:真实|实际)(?:运行|测试|复测)(?:中)?)[,，:：]\s*/i;
 const stallClauses = (text: string) => actualSpans(text, "proof", undefined, { wholeAssertion: true }).flatMap(p => {
   const visible = maskSourceRanges(p.quote, [...p.quote.matchAll(reportLiteral)].map(m => ({ start: m.index, end: m.index + m[0].length })));
@@ -1470,6 +1470,15 @@ function decisionWindow(rows: Row[], summaryAt: number, visible: (id: unknown, r
   };
 }
 
+// A narrow citation must report an outcome, not just describe the input or
+// run setup. This establishes the kind of clause, not semantic entailment.
+function automaticResultClause(quote: string) {
+  const body = withoutSeparator(quote);
+  return !/^(?:with|without|from|on|in|using|given|after|before|by|for|under)\b|\b(?:not|never)\b|n['’]t\b/i.test(body)
+    && (/^.+?\s+(?:returned|chose|selected|matched|classified|identified|determined|assigned|routed|extracted|produced|resolved)\s+\S/i.test(body)
+      || /(?:返回|选中|选出|匹配到|识别出|判定为|归类为|提取出|输出了?)\s*[^\s，。；！？]/.test(body));
+}
+
 // The judge decides whether this actual result satisfies this requirement.
 // Bind that finding to the admitted requirement and the exact result clause
 // of the whole post-delivery observation, not just a subject on the check.
@@ -1487,7 +1496,7 @@ function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof d
   const comparison = last && /^(?:.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination (?:the rules say it should return|it should return according to the rules)[.!]?$/i.test(last.quote)
     && !/\b(?:not|never|no)\b|n['’]t\b/i.test(last.quote) ? last : undefined;
   if (ref.result !== observation.quote && (parts.filter(p => p.quote === ref.result).length !== 1
-    || (comparison && ref.result !== comparison.quote))) return;
+    || !automaticResultClause(ref.result) || (comparison && ref.result !== comparison.quote))) return;
 
   // In this past-return comparison, the modal describes the expected
   // destination. Keep every other prediction or contradiction check intact.
@@ -3442,13 +3451,13 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   }
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
   const citeProof = (ref: unknown, role: "user" | "assistant", grouped = false) => citeProofFrom(row, ref, role, grouped);
-  const ordinaryResultClear = (object: string | undefined, requirement: ProofCitation, delivery?: ProofCitation) =>
-    !!currentWindow && !branchRows.slice(branchIndex.get(delivery?.id ?? requirement.id)!).some(r =>
+  const resultClear = (object: string | undefined, after: ProofCitation) =>
+    !!currentWindow && !branchRows.slice(branchIndex.get(after.id)!).some(r =>
       r.role === "assistant" && currentWindow.contains(r.id, "assistant")
-      && ordinaryResultConflict(object, r.text, r.id === delivery?.id ? delivery.end : 0));
+      && ordinaryResultConflict(object, r.text, r.id === after.id ? after.end : 0));
   const ordinary = ({ source, object, delivery }: StopObligation) => !!currentWindow && Array.isArray(v.ordinary)
     && v.ordinary.some(ref => sameCitation(ref, source) && currentWindow.cite(ref, "user"))
-    && ordinaryResultClear(object, source, delivery);
+    && resultClear(object, delivery ?? source);
   const settled = scoped ? scope.settled : new Set<string>();
   const suppliedChecks: unknown[] = Array.isArray(v.checks) ? v.checks : [];
   const validateCompletion = (): Decision | undefined => {
@@ -3523,8 +3532,10 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         || !currentWindow.contains(validation.id, "assistant")) return verify;
       const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, object, requirement, delivery, before);
       if (!automatic) return verify;
-      if (applicability.kind === "ordinary" && !ordinaryResultClear(object, requirement, delivery)) return verify;
       const { observation } = automatic;
+      // A genuine fresh run can settle an earlier manual trial, but a full
+      // cover cannot waive a same-result admission after the cited proof.
+      if (!resultClear(object, observation ?? delivery)) return verify;
       // Temporal scope is the only extra constraint for prior checks; the
       // actual observation contract above is identical for both check types.
       if (scoped && settled.has(requirement.id) && (!before(validation.id, scope.goal)
