@@ -1474,27 +1474,31 @@ function decisionWindow(rows: Row[], summaryAt: number, visible: (id: unknown, r
 // Bind that finding to the admitted requirement and the exact result clause
 // of the whole post-delivery observation, not just a subject on the check.
 function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof decisionWindow>>>,
-  applicability: Record<string, unknown>, ref: unknown, anchor: string, requirement: ProofCitation, delivery: ProofCitation,
-  before: (a: string, b: string) => boolean): { observation?: ProofCitation } | undefined {
+  applicability: Record<string, unknown>, ref: unknown, anchor: string, object: string | undefined,
+  requirement: ProofCitation, delivery: ProofCitation, before: (a: string, b: string) => boolean): { observation?: ProofCitation } | undefined {
   if (applicability.kind === "ordinary") return ref === undefined ? {} : undefined;
-  // The normative tail of this past-tense comparison describes the expected
-  // destination, not a prediction that the reported run will return it.
-  const observedResult = (quote: string) => {
-    if (observed(quote)) return true;
-    const clause = proofSpans(quote, true).at(-1);
-    const pastReturn = clause && /^(.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination the rules say it should return[.!]?$/i.test(clause.quote)
-      && actualStopFact(quote) && !simulatedFact.test(quote) && !simulatedFact.test(clause.quote)
-      && !/\b(?:not|never|no)\b|n['’]t\b/i.test(clause.quote);
-    return !!pastReturn && observed(quote.replace(/\bshould return(?=[.!]?$)/i, "returns"));
-  };
   if (applicability.kind !== "automatic-verified" || applicability.subject !== anchor || !isRecord(ref)
     || !sameCitation(ref.requirement, requirement) || !window.cite(ref.requirement, "user")
-    || typeof ref.result !== "string" || !observedResult(ref.result)
-    || ref.input !== "answer-unset" || ref.outcome !== "expected-result") return;
+    || typeof ref.result !== "string" || ref.input !== "answer-unset" || ref.outcome !== "expected-result") return;
   const observation = window.cite(ref, "assistant");
-  if (observation && observedResult(observation.quote)
-    && (ref.result === observation.quote || proofSpans(observation.quote, true).filter(p => p.quote === ref.result).length === 1)
-    && (observation.id === delivery.id ? delivery.end <= observation.start : before(delivery.id, observation.id))) return { observation };
+  if (!observation || !(observation.id === delivery.id ? delivery.end <= observation.start : before(delivery.id, observation.id))) return;
+  const parts = proofSpans(observation.quote, true);
+  const last = parts.at(-1);
+  const comparison = last && /^(.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination the rules say it should return[.!]?$/i.test(last.quote)
+    && !/\b(?:not|never|no)\b|n['’]t\b/i.test(last.quote) ? last : undefined;
+  if (ref.result !== observation.quote && (parts.filter(p => p.quote === ref.result).length !== 1
+    || (comparison && ref.result !== comparison.quote))) return;
+
+  // Only the expected-value tail is normative. The original enclosing
+  // assertion still has to establish a real run without a prefilled result.
+  const normalizeExpectedTail = (quote: string) => comparison ? quote.replace(/\bshould return(?=[.!]?$)/i, "returns") : quote;
+  if (!observed(normalizeExpectedTail(ref.result)) || !observed(normalizeExpectedTail(observation.quote))
+    || !actualStopFact(observation.quote) || parts.some(({ quote }) => {
+      const supplied = prefilledResult(quote);
+      return simulatedFact.test(quote) || /^we only simulated the run$/i.test(withoutSeparator(quote))
+        || (supplied !== undefined && (supplied === object || `automatic ${supplied}` === object));
+    })) return;
+  return { observation };
 }
 
 const enclosingStopAssertion = (assertions: StopAssertion[], c: ProofSpan) => assertions.find(p => p.start <= c.start && p.end >= c.end);
@@ -2090,6 +2094,13 @@ function receiptObject(answer: string) {
 const correctionBody = (quote: string) => withoutSeparator(quote)
   .replace(/^(?:(?:correction|更正)\s*[:：]\s*|(?:实际|其实)|(?:but|actually)\s+)/i, "");
 
+function prefilledResult(quote: string) {
+  const statement = correctionBody(quote);
+  const supplied = /^(?:I|we|the tester) (?:manually )?prefilled (.+)$/i.exec(statement)?.[1]
+    ?? /^(.+?) (?:was|were) manually prefilled(?: by (?:the tester|the user|us))?$/i.exec(statement)?.[1];
+  return supplied === undefined ? undefined : objectText(supplied);
+}
+
 // A one-way contradiction check, not an automatic/ordinary classifier.
 // Require a whole result name on both sides: e.g. "automatic invoice routing"
 // and an actual report that the tester prefilled "invoice routing". Sharing a
@@ -2099,10 +2110,7 @@ function ordinaryResultConflict(object: string | undefined, text: string, from: 
   if (!result || !singleStopSubject(result)) return false;
   return stopAssertions(text).some(p => {
     if (p.start < from || !currentPrerequisite(p) || !actualStopFact(p.quote) || simulatedFact.test(p.quote)) return false;
-    const statement = correctionBody(p.quote);
-    const supplied = /^(?:I|we|the tester) (?:manually )?prefilled (.+)$/i.exec(statement)?.[1]
-      ?? /^(.+?) (?:was|were) manually prefilled(?: by (?:the tester|the user|us))?$/i.exec(statement)?.[1];
-    return supplied !== undefined && objectText(supplied) === result;
+    return prefilledResult(p.quote) === result;
   });
 }
 
@@ -3512,7 +3520,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if (!isRecord(applicability) || !sameCitation(applicability.basis, requirement)
         || !currentWindow.contains(requirement.id, "user") || !currentWindow.contains(delivery.id, "assistant")
         || !currentWindow.contains(validation.id, "assistant")) return verify;
-      const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, requirement, delivery, before);
+      const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, object, requirement, delivery, before);
       if (!automatic) return verify;
       if (applicability.kind === "ordinary" && !ordinaryResultClear(object, requirement, delivery)) return verify;
       const { observation } = automatic;

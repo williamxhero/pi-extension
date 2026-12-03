@@ -422,6 +422,9 @@ const automaticComparisonControls = new Map([
   ['speculative should return alone', [ruleComparison.replace('returned Accounts Payable and matched the destination the rules say it should return', 'should return Accounts Payable'), false]],
   ['observed comparison with a disclaimed run', [`We did not run it, ${ruleComparison}`, false, ruleComparison.split(', ')[1]]],
   ['observed comparison only in a simulation', [`In a simulation, ${ruleComparison}`, false, ruleComparison.split(', ')[1]]],
+  ['observed comparison with a simulated run admission', [`We only simulated the run, ${ruleComparison}`, false, ruleComparison.split(', ')[1]]],
+  ['observed comparison with a prefilled result admission', [`We manually prefilled the invoice routing, ${ruleComparison}`, false, ruleComparison.split(', ')[1]]],
+  ['observed comparison citing only the input clause', [ruleComparison, false, ruleComparison.split(/(?<=,) /)[0]]],
   ['observed comparison with a forged result clause', [ruleComparison, false, 'automatic invoice routing returned Accounts Payable.']],
   ['observed comparison cited from the user', [ruleComparison, false, undefined, 'user']],
 ]);
