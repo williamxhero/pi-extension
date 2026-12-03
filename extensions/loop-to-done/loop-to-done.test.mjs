@@ -415,7 +415,15 @@ test('#5 closed world: an unclassified continuation cannot silently hand work ba
 });
 
 const routingObservation = 'On ordinary inputs without prefilling the invoice routing, automatic invoice routing returned Accounts Payable and matched the expected result.';
+const ordinaryCompletionControls = new Map([
+  ['explicit automatic result incorrectly labelled ordinary', ['automatic invoice routing', 'We manually prefilled the invoice routing.', false]],
+  ['ordinary label with a different prefilled input', ['automatic invoice routing', 'We manually prefilled the invoice date.', true]],
+  ['ordinary label with a hypothetical prefill', ['automatic invoice routing', 'If we manually prefilled the invoice routing, the test would pass.', true]],
+  ['ordinary label with prefill only in quoted text', ['automatic invoice routing', '> We manually prefilled the invoice routing.', true]],
+  ['ordinary backup with a related prefilled input', ['automatic routing table backups', 'We manually prefilled the routing table.', true]],
+]);
 for (const [name, capability, prior, observation, complete] of [
+  ...Array.from(ordinaryCompletionControls, ([name, [capability, prior, complete]]) => [name, capability, prior, '', complete]),
   ['prefilled and bogus pass', '余额协议自动匹配', '测试账户的协议字段由测试者预先选好，查询返回了余额。', '', false],
   ['prefilled correction after Chinese observation', '余额协议自动匹配', '', '用常规输入实测，未预填余额协议，余额协议自动匹配返回协议甲并与预期一致。更正：测试账户的余额协议字段由测试者预先选好，查询返回了余额。', false],
   ['bare pass', 'automatic invoice routing', '', '', false],
@@ -443,7 +451,7 @@ for (const [name, capability, prior, observation, complete] of [
   const goal = english ? `Implement ${capability}.` : `实现${capability}。`;
   const delivery = english ? `Implemented ${capability}.` : `已实现${capability}。`;
   const validation = english ? `${capability} tests passed.` : `${capability}测试通过。`;
-  const report = [delivery, prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
+  const report = [delivery, prior.startsWith('> ') ? `\n${prior}\n\n` : prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
   const stale = name === 'stale cover after manual correction';
   let initial;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? report : stale && i === 2 ? 'Accounts Payable was selected manually.' : 'Recorded.', v => {
@@ -455,7 +463,8 @@ for (const [name, capability, prior, observation, complete] of [
     verdict.cover = coverFrom(v, rows(v, 'user')[0]);
     // A semantic mock is allowed to withhold the classification. On grounded
     // positives it explicitly claims the exact requirement and observation.
-    const ordinary = ['non-judgment automation', 'automatic routing table backups', 'unrelated completion'].includes(name);
+    const ordinary = ordinaryCompletionControls.has(name)
+      || ['non-judgment automation', 'automatic routing table backups', 'unrelated completion'].includes(name);
     if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || /quoted observation|forged applicability/.test(name)
       ? 'automatic-verified' : 'unresolved', basis: name === 'forged applicability citation' ? claim(rows(v, 'user')[0], capability) : check.requirement,
       subject: capability };

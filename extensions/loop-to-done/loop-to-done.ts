@@ -2080,6 +2080,22 @@ function receiptObject(answer: string) {
 const correctionBody = (quote: string) => withoutSeparator(quote)
   .replace(/^(?:(?:correction|更正)\s*[:：]\s*|(?:实际|其实)|(?:but|actually)\s+)/i, "");
 
+// A one-way contradiction check, not an automatic/ordinary classifier.
+// Require a whole result name on both sides: e.g. "automatic invoice routing"
+// and an actual report that the tester prefilled "invoice routing". Sharing a
+// word with an input, or merely requiring automatic execution, proves nothing.
+function ordinaryResultConflict(object: string | undefined, text: string, from: number) {
+  const result = /^automatic ((?:[\w-]+ )*(?:matching|routing|classification|selection|assignment|identification|extraction))$/.exec(object ?? "")?.[1];
+  if (!result || !singleStopSubject(result)) return false;
+  return stopAssertions(text).some(p => {
+    if (p.start < from || !currentPrerequisite(p) || !actualStopFact(p.quote) || simulatedFact.test(p.quote)) return false;
+    const statement = correctionBody(p.quote);
+    const supplied = /^(?:I|we|the tester) (?:manually )?prefilled (.+)$/i.exec(statement)?.[1]
+      ?? /^(.+?) (?:was|were) manually prefilled(?: by (?:the tester|the user|us))?$/i.exec(statement)?.[1];
+    return supplied !== undefined && objectText(supplied) === result;
+  });
+}
+
 // Parse the full subject of every material claim, including corrections.
 function replyMaterialCorrection(quote: string) {
   const statement = correctionBody(quote);
@@ -3479,6 +3495,9 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         || !currentWindow.contains(validation.id, "assistant")) return verify;
       const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, requirement, delivery, before);
       if (!automatic) return verify;
+      if (applicability.kind === "ordinary" && branchRows.slice(branchIndex.get(delivery.id)!).some(r =>
+        r.role === "assistant" && currentWindow.contains(r.id, "assistant")
+        && ordinaryResultConflict(object, r.text, r.id === delivery.id ? delivery.end : 0))) return verify;
       const { observation } = automatic;
       // Temporal scope is the only extra constraint for prior checks; the
       // actual observation contract above is identical for both check types.
