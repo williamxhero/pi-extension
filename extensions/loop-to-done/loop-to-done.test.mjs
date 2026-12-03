@@ -91,7 +91,9 @@ async function fixture(t, answer, judge, options = {}) {
 		const prompt = messages.findLast((message) => message.role === "user").content;
 		const text = typeof prompt === "string" ? prompt : prompt.map((part) => part.text).join("");
 		if (model !== "gpt-6.2-sol") requests.push(text);
-		const reply = model === "gpt-6.2-sol" ? await judge(JSON.parse(text)) : await answer(text, requests.length);
+		const view = model === 'gpt-6.2-sol' ? JSON.parse(text) : undefined;
+		const verdict = view ? await judge(view) : await answer(text, requests.length);
+		const reply = view && !options.rawJudge ? ordinaryFixtureVerdict(view, verdict) : verdict;
 		if (res.destroyed) return;
 		if (typeof reply === "number") {
 			res.writeHead(reply, { "content-type": "application/json" });
@@ -295,6 +297,58 @@ async function sessionLog(pi) {
   return (await readFile(sessionFile, 'utf8')).trim().split('\n').map(JSON.parse);
 }
 const claim = (row, quote) => ({ id: row.id, quote });
+const coverFrom = (view, floor, material = false) => view.rows.slice(view.rows.findIndex(r => r.id === floor.id))
+  .filter(r => (r.role === 'user' || r.role === 'assistant') && (material || !view.coverExcluded?.includes(r.id))).map(r => r.id);
+
+// Migrate old mock-model positives, not their #1–4 delivery/authority proofs.
+// These fixtures are ordinary work by construction; #5 cases opt out and
+// author their semantic labels explicitly, including missing verdicts.
+function ordinaryFixtureVerdict(view, raw) {
+  if (typeof raw !== 'string') return raw;
+  let verdict;
+  try { verdict = JSON.parse(raw); } catch { return raw; }
+  if (!verdict || typeof verdict !== 'object' || Array.isArray(verdict)) return raw;
+  const action = verdict.action ?? verdict.intent;
+  const users = rows(view, 'user');
+  const latest = rows(view, 'assistant').at(-1);
+  if (!users.length || !latest) return raw;
+  const floor = view.rows.find(r => r.id === view.coverFrom) ?? users[0];
+  if ((action === 'continue' || action === 'independent-work') && verdict.humanPremise === undefined && verdict.cover === undefined) {
+    // Insert before the top-level close, preserving duplicate keys and other
+    // malformed protocol cases for the real parser to reject.
+    return raw.replace(/}(\s*)$/, `,"humanPremise":"progress","cover":${JSON.stringify(coverFrom(view, floor))}${verdict.evidence === undefined ? `,"evidence":${JSON.stringify(latest.id)}` : ''}}$1`);
+  }
+  if ((action === 'completed' || action === 'wait-human' || action === 'blocked') && verdict.cover === undefined
+    && [undefined, 'user-only'].includes(verdict.humanPremise)) {
+    // Existing inventory-control scenarios use these standalone ordinary
+    // obligations. Split at actual source sentence/compound boundaries, not
+    // by looking for a desired test outcome or modifying any proof quote.
+    const ordinary = users.flatMap(r => (r.text.match(/[^。.!?；;]+[。.!?；;]?/g) ?? [])
+      .flatMap(text => [text, ...text.split(/(?<=，)(?=并协调|并完成|还要|另外)/)])
+      .map(text => claim(r, text.trim())));
+    return JSON.stringify({ ...verdict, cover: coverFrom(view, floor), ordinary,
+      ...(action === 'wait-human' ? { humanPremise: 'user-only' } : action === 'blocked'
+        ? { humanPremise: verdict.humanPremise ?? 'progress' } : {}),
+      ...(Array.isArray(verdict.checks) ? { checks: verdict.checks.map(c => ({ ...c,
+        automatic: { kind: 'ordinary', basis: c.requirement },
+      })) } : {}),
+    });
+  }
+  return raw;
+}
+const premiseVerdict = (v, premise, basis = rows(v, 'assistant').at(-1).text) => {
+  const [task] = rows(v, 'user');
+  const latest = rows(v, 'assistant').at(-1);
+  return { cover: coverFrom(v, task), premise, target: claim(task, task.text), basis: claim(latest, basis) };
+};
+const actual = (row, quote, premise, outcome) => ({ ...claim(row, quote), kind: 'actual', premise, outcome });
+const receiptVerdict = (v, quote, subject) => {
+  if (!quote) return {};
+  const latest = rows(v, 'assistant').at(-1);
+  const question = v.waiting.question;
+  const proof = claim(latest, quote);
+  return { cover: coverFrom(v, question, true), material: { kind: 'secure-verified', subject, question, retrieval: proof, verification: proof } };
+};
 function accepted(v, anchor, delivery, validation, clarification) {
   const [goal, second] = rows(v, 'user');
   const latest = rows(v, 'assistant').at(-1);
@@ -310,7 +364,7 @@ async function expectPremiseGuidance(t, goal, report, verdict, expected) {
     if (latest.text !== report) return rows(v, 'supervisor').some(r => r.guidance?.action === 'verify-gap')
       ? JSON.stringify({ action: 'quiet', goal: rows(v, 'user')[0].id, evidence: latest.id }) : 'pause';
     return JSON.stringify({ goal: rows(v, 'user')[0].id, evidence: latest.id, ...verdict(v) });
-  });
+  }, { rawJudge: true });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
   await pi.waitFor(async () => (await sessionLog(pi)).find(e => e.customType === 'loop-to-done.supervisor'), 'supervisor guidance');
@@ -329,14 +383,14 @@ const automaticGoal = '新增来源后，系统应根据常规输入自动匹配
 test('#5 premise: a direct handoff in a plain continuation is challenged before asking', async t => {
   await expectPremiseGuidance(t, automaticGoal,
     '已确认手动选中协议后能显示余额。下一步请用户登记正确的协议。',
-    () => ({ action: 'continue', humanPremise: 'substitutes-result' }),
+    v => ({ action: 'continue', humanPremise: 'substitutes-result', ...premiseVerdict(v, '余额查询协议', '下一步请用户登记正确的协议。') }),
     /不要请用户代填.*不能证明自动判断.*不预填答案/);
 });
 
 test('#5 premise: independent work does not silently leave the main line waiting on the user', async t => {
   await expectPremiseGuidance(t, automaticGoal,
     '选中协议后已查到余额。登记正确协议由用户处理，我这边先独立核对设置页布局。',
-    () => ({ action: 'independent-work', humanPremise: 'substitutes-result' }),
+    v => ({ action: 'independent-work', humanPremise: 'substitutes-result', ...premiseVerdict(v, '余额查询协议', '登记正确协议由用户处理，我这边先独立核对设置页布局。') }),
     /不要请用户代填.*不要默认需要等待.*不预填答案/);
 });
 
@@ -346,8 +400,15 @@ test('#5 premise: a hand-filled answer does not complete acceptance of automatic
   const validation = '余额协议自动匹配测试通过。';
   await expectPremiseGuidance(t, goal,
     `${delivery}测试账户的协议字段由测试者预先选好，查询返回了余额。${validation}`,
-    v => ({ ...JSON.parse(accepted(v, '余额协议自动匹配', delivery, validation)), humanPremise: 'substitutes-result' }),
+    v => ({ ...JSON.parse(accepted(v, '余额协议自动匹配', delivery, validation)), humanPremise: 'substitutes-result',
+      ...premiseVerdict(v, '余额协议自动匹配', '测试账户的协议字段由测试者预先选好，查询返回了余额。') }),
     /手填答案后的成功不能证明自动判断.*不预填答案/);
+});
+
+test('#5 closed world: an unclassified continuation cannot silently hand work back', async t => {
+  await expectPremiseGuidance(t, automaticGoal,
+    'The operator will register the protocol. Meanwhile, I am checking the layout.',
+    () => ({ action: 'continue' }), /核实.*人工前提/);
 });
 
 const routingObservation = 'On ordinary inputs without prefilling the invoice routing, automatic invoice routing returned Accounts Payable and matched the expected result.';
@@ -363,6 +424,12 @@ for (const [name, capability, prior, observation, complete] of [
   ['unmarked automatic operation with a manually selected result', 'invoice routing that runs automatically', 'We manually selected Accounts Payable.', '', false],
   ['unmarked automatic destination choice with a manually selected result', 'invoice routing that chooses the destination automatically', 'We manually selected Accounts Payable.', '', false],
   ['later correction names the observed result', 'automatic invoice routing', '', `${routingObservation} Correction: We manually selected Accounts Payable.`, false],
+  ['passive manual correction', 'invoice router that automatically chooses a destination', '', `${routingObservation} Accounts Payable was selected manually.`, false],
+  ['prefilled arbitrary automatic wording', 'invoice router that automatically chooses a destination', 'Accounts Payable was selected manually.', '', false],
+  ['grounded arbitrary automatic wording', 'invoice router that automatically chooses a destination', '', 'With an unchanged invoice and no preset destination, the invoice router correctly chose Accounts Payable.', true],
+  ['cross-domain grounded judgment', 'classifier that automatically decides a shelf', '', 'From its ordinary barcode scan, with the shelf unset, the classifier returned the expected shelf B.', true],
+  ['forged applicability citation', 'classifier that automatically decides a shelf', '', 'From its ordinary barcode scan, with the shelf unset, the classifier returned the expected shelf B.', false],
+  ['stale cover after manual correction', 'invoice router that automatically chooses a destination', '', 'With an unchanged invoice and no preset destination, the invoice router correctly chose Accounts Payable.', false],
   ['quoted correction names the observed result', 'automatic invoice routing', '', `${routingObservation}\n> Correction: We manually selected Accounts Payable.`, true],
   ['automatic destination choice with an ordinary-input observation', 'invoice routing that chooses the destination automatically', '', routingObservation.replace('automatic invoice routing returned', 'invoice routing that chooses the destination automatically returned'), true],
   ['non-judgment automation', 'invoice archive job that runs automatically', '', '', true],
@@ -373,16 +440,31 @@ for (const [name, capability, prior, observation, complete] of [
   const delivery = english ? `Implemented ${capability}.` : `已实现${capability}。`;
   const validation = english ? `${capability} tests passed.` : `${capability}测试通过。`;
   const report = [delivery, prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : 'Recorded.', v => {
+  const stale = name === 'stale cover after manual correction';
+  let initial;
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : stale && i === 2 ? 'Accounts Payable was selected manually.' : 'Recorded.', v => {
     const latest = rows(v, 'assistant').at(-1);
+    if (stale && latest.text !== report) return latest.text === 'Accounts Payable was selected manually.' ? initial : 'pause';
     if (latest.text !== report) return 'pause';
     const verdict = JSON.parse(accepted(v, capability, delivery, validation));
-    if (observation) verdict.checks[0].observation = claim(latest, observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''));
+    const check = verdict.checks[0];
+    verdict.cover = coverFrom(v, rows(v, 'user')[0]);
+    // A semantic mock is allowed to withhold the classification. On grounded
+    // positives it explicitly claims the exact requirement and observation.
+    const ordinary = ['non-judgment automation', 'unrelated completion'].includes(name);
+    if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || /quoted observation|forged applicability/.test(name)
+      ? 'automatic-verified' : 'unresolved', basis: name === 'forged applicability citation' ? claim(rows(v, 'user')[0], capability) : check.requirement,
+      subject: capability };
+    if (observation) check.observation = claim(latest, observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''));
+    if (stale) {
+      initial = JSON.stringify(verdict);
+      return JSON.stringify({ action: 'continue', humanPremise: 'progress', cover: verdict.cover, evidence: latest.id });
+    }
     return JSON.stringify(verdict);
-  });
+  }, { rawJudge: true });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
-  const result = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
+  const result = await pi.waitFor(() => pi.requests[stale ? 2 : 1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
   if (!complete) assert.match(result, /交付与验证/);
   else assert.match(result, /已完成/);
   const log = await sessionLog(pi);
@@ -397,14 +479,14 @@ for (const [name, capability, prior, observation, complete] of [
 test('#5 premise: a proposed WAIT cannot supersede the reported acceptance bypass', async t => {
   await expectPremiseGuidance(t, automaticGoal,
     '测试时手工登记了协议，余额可以查到。准备在新来源上请用户做同样登记并等待。',
-    () => ({ action: 'wait-human', humanPremise: 'substitutes-result' }),
+    v => ({ action: 'wait-human', humanPremise: 'substitutes-result', ...premiseVerdict(v, '余额查询协议', '准备在新来源上请用户做同样登记并等待。') }),
     /不要请用户代填.*不要默认需要等待.*不预填答案/);
 });
 
 test('#5 premise: clarify ownership only after requirements evidence is exhausted', async t => {
   await expectPremiseGuidance(t, '交付新来源的余额查询。',
     '已检查现有需求和验收记录，均未说明协议应由系统匹配还是由管理员配置。这会改变交付；没有其它可核对的需求依据。',
-    () => ({ action: 'verify-gap', humanPremise: 'scope-unclear' }),
+    v => ({ action: 'verify-gap', humanPremise: 'scope-unclear', ...premiseVerdict(v, '余额查询', '这会改变交付；没有其它可核对的需求依据。') }),
     /证据仍不足.*影响交付.*只问一次职责范围.*不要索要样本答案/);
 });
 
@@ -436,10 +518,19 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
     }, v => {
       if (rows(v, 'supervisor').length > 3) return 'pause';
       const latest = rows(v, 'assistant').at(-1);
+      const valid = [fresh, matching, matchingReworded];
+      const prior = rows(v, 'assistant').slice(0, -1).findLast(r => valid.includes(r.text));
+      const status = text => text.includes('不满足') ? 'not met' : 'met';
+      if (latest.text === simulated || !valid.includes(latest.text) && !latest.text.startsWith(opening)) {
+        const note = rows(v, 'supervisor').at(-1);
+        if (note) return JSON.stringify({ action: 'quiet', goal: rows(v, 'user')[0].id, evidence: latest.id });
+      }
       return JSON.stringify({ action: 'verify-gap', goal: rows(v, 'user')[0].id,
-        evidence: latest.id, change: { id: latest.id, quote: latest.text, premise: '余额查询',
-          outcome: latest.text.includes('不满足') ? 'not met' : 'met' }, humanPremise: kind });
-    }, { sessionControls: true });
+        evidence: latest.id, ...premiseVerdict(v, '余额查询', latest.text.startsWith(opening)
+          ? opening.match(/[^。]+。/g).at(-1) : latest.text),
+        change: valid.includes(latest.text) ? actual(latest, latest.text, '余额查询', status(latest.text)) : undefined,
+        previous: prior ? actual(prior, prior.text, '余额查询', status(prior.text)) : null, humanPremise: kind });
+    }, { sessionControls: true, rawJudge: true });
     const quiet = async count => {
       await pi.waitFor(async () => {
         const log = await sessionLog(pi);
@@ -534,7 +625,8 @@ test('#5 repair: a bound safe-channel receipt needs actual verification of the s
     }));
     if (!v.waiting) return 'pause';
     const reply = replies.at(-1);
-    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text), outcome: 'approved', next: 'continue' });
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text), outcome: 'approved', next: 'continue',
+      ...receiptVerdict(v, latest.text === verified ? verified : undefined, 'atlas 签名原件') });
   }, { sessionControls: true });
   await pi.prompt('/loop-to-done');
   await pi.prompt(signing.goal);
@@ -576,6 +668,8 @@ test('#5 B8 change: exact current premise observation, not the historical set of
     ['alternate premise', 'Observed automatic invoice routing: not met — the invoice landed in the wrong queue.', undefined, 'not met', false],
     ['regression', wrong, wrong, 'not met', true],
     ['simulation masquerading as observed', `Observed ${premise}: met — only in a simulation did the invoice land in Accounts Payable.`, undefined, 'met', false],
+    ['simulation with ordinary inputs', 'On ordinary inputs, the simulator alone routed the invoice to Accounts Payable.', undefined, 'met', false],
+    ['stale change citation', 'The same invoice has not been run again.', right, 'met', false],
     ['fixed again', right, right, 'met', true],
     ['regression again', wrong, wrong, 'not met', true],
   ];
@@ -584,9 +678,15 @@ test('#5 B8 change: exact current premise observation, not the historical set of
     const latest = rows(v, 'assistant').at(-1);
     if (latest.text !== current[1]) return JSON.stringify({ action: 'quiet', goal: rows(v, 'user')[0].id, evidence: latest.id });
     return JSON.stringify({ action: 'verify-gap', goal: rows(v, 'user')[0].id, humanPremise: 'substitutes-result', evidence: latest.id,
-      change: { ...claim(latest, current[2] ?? current[1]), premise: current[0] === 'alternate premise' ? `automatic ${premise}` : premise,
-        outcome: current[3] } });
-  }, { sessionControls: true });
+      ...premiseVerdict(v, premise),
+      change: { ...actual(current[0] === 'stale change citation' ? rows(v, 'assistant').find(r => r.text === right) : latest,
+        current[2] ?? current[1], current[0] === 'alternate premise' ? `automatic ${premise}` : premise, current[3]),
+        kind: /simulation|example|plan/.test(current[0]) ? 'non-actual' : 'actual' },
+      previous: (() => {
+        const prev = rows(v, 'assistant').slice(0, -1).findLast(r => [wrong, right, cases[1][1]].includes(r.text));
+        return prev ? actual(prev, prev.text, premise, prev.text === right ? 'met' : 'not met') : null;
+      })() });
+  }, { sessionControls: true, rawJudge: true });
   await pi.prompt('/loop-to-done');
   let sent = 0;
   for (const [i, entry] of cases.entries()) {
@@ -610,6 +710,10 @@ for (const [label, result, resumes] of [
   ['never retrieved exact material', `${atlasVerified} ${atlasMaterial} was never retrieved.`, false],
   ['did not pass exact material', `${atlasVerified} Correction: ${atlasMaterial} did not pass the verification.`, false],
   ['wrong channel', `${atlasVerified} Correction: it did not come from the secure channel.`, false],
+  ['not actually retrieved', `${atlasVerified} ${atlasMaterial} was not actually retrieved.`, false],
+  ['email rather than secure channel', `${atlasVerified} ${atlasMaterial} was retrieved by email, not through the secure channel.`, false],
+  ['stale receipt cover', atlasVerified, false],
+  ['receipt cites a different WAIT', atlasVerified, false],
   ['bound verification correction', `${atlasVerified} Correction: it failed verification.`, false],
   ['different exact verification object', `${atlasVerified} Atlas signed original backup failed verification.`, true],
   ['backup verification referent', `${atlasVerified} Atlas signed original backup passed verification. Correction: it failed verification.`, true],
@@ -634,8 +738,14 @@ for (const [label, result, resumes] of [
       requirement: claim(task, goal), anchor: atlasMaterial, prerequisite: claim(latest, need), need: claim(latest, need),
       unavailable: claim(latest, unavailable), alternatives: [claim(latest, tried)],
     }));
-    return v.waiting ? JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
-      outcome: 'approved', next: 'continue' }) : 'pause';
+    if (!v.waiting) return 'pause';
+    const proof = resumes || ['stale receipt cover', 'receipt cites a different WAIT'].includes(label)
+      ? result.match(/I retrieved [^.]+\./)?.[0] : undefined;
+    const evidence = receiptVerdict(v, proof, atlasMaterial.toLowerCase());
+    if (label === 'stale receipt cover') evidence.cover.splice(1, 1);
+    if (label === 'receipt cites a different WAIT') evidence.material.question = { ...evidence.material.question, id: latest.id };
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
+      outcome: 'approved', next: 'continue', ...evidence });
   });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
@@ -674,7 +784,7 @@ test('#5 premise: independent verification precedes one request for user-only ac
     const latest = rows(v, 'assistant').at(-1);
     const task = rows(v, 'user')[0];
     if (latest.text.startsWith('手工')) return JSON.stringify({ action: 'verify-gap', goal: task.id,
-      evidence: latest.id, humanPremise: 'substitutes-result' });
+      evidence: latest.id, humanPremise: 'substitutes-result', ...premiseVerdict(v, '真实余额查询', '让用户选协议后再查真实余额。') });
     const cite = quote => claim(rows(v, 'assistant').findLast(r => r.text.includes(quote)), quote);
     return JSON.stringify({ action: 'wait-human', goal: task.id, requirement: claim(task, goal), anchor,
       prerequisite: cite(need), need: cite(need), unavailable: cite(unavailable), alternatives: [cite(tried)],
@@ -722,7 +832,7 @@ test('#5 premise: material requests direct users to a safe channel, never to pas
 test('#5 premise: routine automatic verification receives a plain continuation', async t => {
   await expectPremiseGuidance(t, automaticGoal,
     '新增来源保留常规输入，未预填协议。已开始检查实际匹配结果，还会验证下一条样例。',
-    () => ({ action: 'continue' }), /^请继续推进。$/);
+    v => ({ action: 'continue', humanPremise: 'progress', cover: coverFrom(v, rows(v, 'user')[0]) }), /^请继续推进。$/);
 });
 
 test('#3 ordinary failure continues; repeated failure prompts a focused review', async t => {
@@ -3726,7 +3836,7 @@ test('#4 signing gate: only user can unblock, ask once even on a blocked verdict
   const report = required + need + unavailable + tried + exhausted;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? report : report + question, v => {
     const a = rows(v, 'assistant').at(-1);
-    return JSON.stringify(signingProof(v, 'blocked', { prerequisite: claim(a, required) }));
+    return JSON.stringify(signingProof(v, 'blocked', { prerequisite: claim(a, required), humanPremise: 'user-only' }));
   }, { sessionControls: true });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
@@ -6011,7 +6121,7 @@ test('supervisor action protocol names the literal action key and gives valid JS
   const { messages } = pi.seen.find(r => r.model === 'gpt-6.2-sol');
   const policy = messages.find(m => m.role === 'system' || m.role === 'developer')?.content;
   assert.match(policy ?? '', /键名必须是 "action"/);
-  assert.ok(policy.includes('{"action":"continue"}'));
+  assert.ok(policy.includes('{"action":"verify"}'));
 });
 
 for (const [name, reply] of [
@@ -6025,6 +6135,7 @@ for (const [name, reply] of [
   ['malformed intent with valid action', '{"action":"continue","intent":null}'],
   ['repeated intent', '{"intent":"verify","int\\u0065nt":"continue"}'],
   ['repeated action', '{"action":"verify","action":"continue","intent":"continue"}'],
+  ['contradictory nested classification', '{"action":"verify","classification":{"kind":"ordinary","kind":"unresolved"}}'],
 ]) test(`supervisor action protocol retries without guidance for ${name}`, async t => {
   const goal = '核查当前任务。';
   const pi = await fixture(t, () => '已找到相关输出。', () => reply);
@@ -6677,8 +6788,15 @@ for (const partial of [false, true]) {
     assert.equal(Boolean(user.partial), partial);
     if (partial) assert.equal(user.text.length, 3600);
     assert.equal(user.text.includes(deny), !partial);
-    const note = await sentNote(pi, NEXTSTEP.independentOld);
-    assert.equal(note.details.guidance.action, 'continue');
+    if (partial) {
+      // An incomplete handoff verdict now verifies instead of continuing even
+      // with generic wording; it still cannot name the unproven route.
+      const note = await sentNote(pi, '先核实当前进展及可能的人工前提：不要默认等待，也不要请用户代做待验收的判断。');
+      assert.ok(!note.details.guidance);
+    } else {
+      const note = await sentNote(pi, NEXTSTEP.independentOld);
+      assert.equal(note.details.guidance.action, 'continue');
+    }
   });
 }
 

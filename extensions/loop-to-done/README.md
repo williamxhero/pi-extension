@@ -56,4 +56,6 @@
 
 Pi Web 配套分叉版可直接在「设置 › 插件」里以表单编辑这份文件（描述来自它自带的 `plugin-configs/loop-to-done.json`）。
 
+**人工前提与验收（#5）：**监督器必须覆盖当前分支从相关目标起的完整 user / assistant 证据窗，区分正常续跑和明示／隐式交还。自动判断的验收必须有未预填答案的实际常规输入结果；手填后的下游成功不算验收。安全渠道回执不能解除 WAIT，除非同一材料已有本次实际取得及验证的完整证据。普通批准仍按原门禁处理。缺引文、证据过期、裁剪或冲突未解决时不据此续跑、验收或解除等待。扩展核对原文、角色、分支、顺序和对象，是否属于手填、模拟或更正等语义仍由监督模型判断；运行时不能反证模型明确作出的语义误判。
+
 **验证：**在仓库根目录运行 `node --test --test-isolation=none extensions/loop-to-done/loop-to-done.test.mjs` 使用隔离 Pi RPC 与回环地址上的模拟模型，不使用个人会话或真实模型凭据。Windows 上测试直接通过 Node 启动 Pi，跳过 `.cmd` 包装；自定义安装可把 `PI_TEST_CLI` 指向实际 Pi JavaScript 入口。配置读取的单元测试另跑 `node --experimental-strip-types --test extensions/loop-to-done/loop-to-done.config.test.mjs`。
