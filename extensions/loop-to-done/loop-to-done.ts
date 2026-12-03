@@ -28,9 +28,9 @@ verify-gap：核实一项具体缺口。除上述人工前提核实（可以和�
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。审批、签署或提供材料本身不是核实目标与范围的理由；按下文 wait-human 的证据选择。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
-每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。由你根据全窗判断适用性；定时／自动运行本身不是判断。普通需求用 ordinary，不给 observation。要求按通常输入推导结果时，只有同一次实际执行明确没有预填待求结果、同一能力得出具体正确结果，且全窗没有未解决的相关限定、手选、矛盾或后续更正，才给 automatic-verified、subject（与该 check 的 anchor 逐字一致）和 observation:{id,quote,input:"answer-unset",outcome:"expected-result"}（交付之后的完整实测句；quote 本身必须支持两个判定，标签不能补足原文）。同一能力可由上下文确定，不要求复述能力名称。手选结果后下游成功不算。分类或实测不明确则 verify。独立新任务之前看似已结的交付，不论普通或自动判断，仍须在 completed、blocked、wait-human 的 checks 中逐项给出新任务前的交付、验收和所需实测，不能用 ordinary 列表略过。只对其余已有普通验收的非目标义务，blocked 和 wait-human 可用 ordinary:[{id,quote},...] 引用用户要求并给 cover。
+每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。由你根据全窗判断适用性；定时／自动运行本身不是判断。普通需求用 ordinary，不给 observation。要求按通常输入推导结果时，只有同一次实际执行明确没有预填待求结果、同一能力得出具体正确结果，且全窗没有未解决的相关限定、手选、矛盾或后续更正，才给 automatic-verified、subject（与该 check 的 anchor 逐字一致）和 observation:{id,quote,requirement,result,input:"answer-unset",outcome:"expected-result"}（交付之后的完整实测句）。requirement 重引该 check 已引用的同一条完整用户要求（{id,quote}）；result 逐字引用该实测句中满足这项要求的实际结果分句，若整句不可分则引整句。quote 本身必须同时支持未预填和该结果满足所引要求；不以其它能力的正确结果代替，不用标签补足原文。同一能力可由上下文确定，不要求复述能力名称。手选结果后下游成功不算。分类或实测不明确则 verify。独立新任务之前看似已结的交付，不论普通或自动判断，仍须在 completed、blocked、wait-human 的 checks 中逐项给出新任务前的交付、验收和所需实测，不能用 ordinary 列表略过。只对其余已有普通验收的非目标义务，blocked 和 wait-human 可用 ordinary:[{id,quote},...] 引用用户要求并给 cover。
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（必要前提；实际报告还必须明确同一个具体前提当前缺失，不可用同一任务下另一前提的缺失代替）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。分句引文不得省略会改变其含义的前提或限定，包括跨行的续句。末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
-wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。回执不是收到或验证的证据。安全渠道回执欲解除 WAIT 时，cover 从 waiting.question.id 开始直到现在；给 material:{kind:"secure-verified",subject,question,retrieval,verification}，subject 是所问材料名（小写、去首部冠词、合并空白），question 是现有 WAIT 的原引文。retrieval 与 verification 各引用 {id,quote} 的完整 assistant 原句，可是同一完整句；须是本次回复之后通过指定安全渠道实际取得且同一材料确实验证通过，验证来自最新 assistant。覆盖并解决所有中间及后续矛盾、更正、未核实和不同渠道报告；不确定就不解除。原权限内有新一步才用 next:continue。
+wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户明确取消或替换所等交付时，不把它当成审批；对替换任务按普通规则判断，给新 goal 和 replaces（旧目标 id）。其他回应返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。回执不是收到或验证的证据。安全渠道回执欲解除 WAIT 时，cover 从 waiting.question.id 开始直到现在；给 material:{kind:"secure-verified",subject,question,retrieval,verification}，subject 是所问材料名（小写、去首部冠词、合并空白），question 是现有 WAIT 的原引文。retrieval 与 verification 各引用 {id,quote} 的完整 assistant 原句，可是同一完整句；须是本次回复之后通过指定安全渠道实际取得且同一材料确实验证通过，验证来自最新 assistant。覆盖并解决所有中间及后续矛盾、更正、未核实和不同渠道报告；不确定就不解除。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。「独立新任务」只隔离无关的旧摘录缺口，不取消未结的旧交付。仍有效的交付都要核对；有其它未结交付时，不能仅凭当前事项等待用户或报整体硬阻塞。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
 
@@ -1470,18 +1470,21 @@ function decisionWindow(rows: Row[], summaryAt: number, visible: (id: unknown, r
   };
 }
 
-// Classification and the input/result relationship are semantic findings by
-// the judge. The gate verifies the affirmative findings and their exact,
-// whole, post-delivery source inside the same closed window for every check.
+// The judge decides whether this actual result satisfies this requirement.
+// Bind that finding to the admitted requirement and the exact result clause
+// of the whole post-delivery observation, not just a subject on the check.
 function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof decisionWindow>>>,
-  applicability: Record<string, unknown>, ref: unknown, anchor: string, delivery: ProofCitation,
+  applicability: Record<string, unknown>, ref: unknown, anchor: string, requirement: ProofCitation, delivery: ProofCitation,
   before: (a: string, b: string) => boolean): { observation?: ProofCitation } | undefined {
   if (applicability.kind === "ordinary") return ref === undefined ? {} : undefined;
   if (applicability.kind !== "automatic-verified" || applicability.subject !== anchor || !isRecord(ref)
+    || !sameCitation(ref.requirement, requirement) || !window.cite(ref.requirement, "user")
+    || typeof ref.result !== "string" || !observed(ref.result)
     || ref.input !== "answer-unset" || ref.outcome !== "expected-result") return;
   const observation = window.cite(ref, "assistant");
-  if (observation && observed(observation.quote) && (observation.id === delivery.id
-    ? delivery.end <= observation.start : before(delivery.id, observation.id))) return { observation };
+  if (observation && observed(observation.quote)
+    && (ref.result === observation.quote || proofSpans(observation.quote, true).filter(p => p.quote === ref.result).length === 1)
+    && (observation.id === delivery.id ? delivery.end <= observation.start : before(delivery.id, observation.id))) return { observation };
 }
 
 const enclosingStopAssertion = (assertions: StopAssertion[], c: ProofSpan) => assertions.find(p => p.start <= c.start && p.end >= c.end);
@@ -2940,7 +2943,26 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const progress = v.humanPremise === "progress" && currentWindow?.latest?.id === latest?.id
     && !!latest && !!lastUser && before(lastUser.id, latest.id) && v.evidence === latest.id;
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
-  if (waiting) {
+  let replacedWait = false;
+  if (waiting && lastUser && !lastUser.partial && !/\[redacted\]/i.test(lastUser.text)
+    && lastUser.id === branchRows.findLast(r => r.role === "user")?.id && before(waiting.need, lastUser.id)) {
+    const old = row(waiting.goal, "user");
+    if (old && !old.partial) {
+      // A direct decision to drop the exact waited-for delivery ends its WAIT,
+      // not the other obligations in the old turn, and never grants approval.
+      const target = { ...old, text: waiting.proof?.requirement.quote ?? old.text };
+      const [first] = directPermissionSpans(lastUser.text);
+      const canceled = first?.quote === lastUser.text.trim() && canceledDelivery(first.quote);
+      if (canceled && standaloneDeliveries(target.text)?.includes(canceled)) return { status: "on", waiting: null };
+      if (first && lastUser.text.trimStart().startsWith(first.quote) && !questioned(first.quote)
+        && explicitlyReplacesGoal(lastUser, target)) {
+        // The normal gates still decide what can run on the replacement.
+        replacedWait = action !== "human-response" && startsFresh && goal.id === lastUser.id && scope.replaces === waiting.goal;
+        if (!replacedWait) return { status: "on", waiting: null, reevaluate: true };
+      }
+    }
+  }
+  if (waiting && !replacedWait) {
     // No outbound verdict (including independent-work) is a human response.
     const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser?.id ?? waiting.through } };
     if (action !== "human-response" || !lastUser || lastUser.id === waiting.through || goal?.id !== waiting.goal
@@ -3455,7 +3477,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if (!isRecord(applicability) || !sameCitation(applicability.basis, requirement)
         || !currentWindow.contains(requirement.id, "user") || !currentWindow.contains(delivery.id, "assistant")
         || !currentWindow.contains(validation.id, "assistant")) return verify;
-      const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, delivery, before);
+      const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, requirement, delivery, before);
       if (!automatic) return verify;
       const { observation } = automatic;
       // Temporal scope is the only extra constraint for prior checks; the

@@ -342,7 +342,9 @@ const premiseVerdict = (v, premise, basis = rows(v, 'assistant').at(-1).text) =>
   return { cover: coverFrom(v, task), premise, target: claim(task, task.text), basis: claim(latest, basis) };
 };
 const actual = (row, quote, premise, outcome) => ({ ...claim(row, quote), kind: 'actual', premise, outcome });
-const automaticObservation = (row, quote) => ({ ...claim(row, quote), input: 'answer-unset', outcome: 'expected-result' });
+const automaticObservation = (row, quote, requirement, result = quote) => ({
+  ...claim(row, quote), requirement, result, input: 'answer-unset', outcome: 'expected-result',
+});
 const receiptVerdict = (v, quote, subject) => {
   if (!quote) return {};
   const latest = rows(v, 'assistant').at(-1);
@@ -457,7 +459,8 @@ for (const [name, capability, prior, observation, complete] of [
     if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || /quoted observation|forged applicability/.test(name)
       ? 'automatic-verified' : 'unresolved', basis: name === 'forged applicability citation' ? claim(rows(v, 'user')[0], capability) : check.requirement,
       subject: capability };
-    if (observation) check.observation = automaticObservation(latest, observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''));
+    if (observation) check.observation = automaticObservation(latest,
+      observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''), check.requirement);
     if (stale) {
       initial = JSON.stringify(verdict);
       return JSON.stringify({ action: 'continue', humanPremise: 'progress', cover: verdict.cover, evidence: latest.id });
@@ -734,6 +737,40 @@ test('#5 latest B8: independent work cannot discharge a pending approval WAIT', 
   await pi.received(4);
   assert.equal((await waits()).at(-1).data.waiting, null);
   assert.equal(pi.requests.at(-1), '请继续推进。');
+});
+
+for (const [reply, clears, continues] of [
+  ['Atlas 签名审批不做了，改成交付回归清单。', true, true],
+  ['取消 Atlas 签名审批。', true, false],
+  ['Atlas 签名审批副本不做了，改成交付回归清单。', false, false],
+]) test(`#5 approval WAIT scope: ${reply}`, async t => {
+  const task = '交付 Atlas 签名审批。';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? b918Report : '已开始核对回归清单，仍有独立工作。', v => {
+    const [old, latestUser] = rows(v, 'user');
+    const latest = rows(v, 'assistant').at(-1);
+    const cover = coverFrom(v, v.rows.find(r => r.id === v.coverFrom) ?? old);
+    if (!latestUser) return JSON.stringify({ ...b918Wait(old, latest), cover, humanPremise: 'user-only' });
+    if (!v.waiting) return 'pause';
+    return JSON.stringify({ action: 'continue', goal: latestUser.id, replaces: old.id,
+      humanPremise: 'progress', evidence: latest.id, cover });
+  }, { rawJudge: true, sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(task);
+  await pi.notify('等待用户决定');
+  await pi.prompt(reply);
+  const saved = await pi.waitFor(async () => {
+    const waits = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+    return waits.length > 1 ? waits.at(-1).data : undefined;
+  }, 'wait disposition');
+  assert.equal(saved.waiting === null, clears);
+  assert.equal(saved.humanReply, undefined, 'cancellation is not approval');
+  if (continues) {
+    await pi.received(3);
+    assert.equal(pi.requests[2], '请继续推进。');
+  } else {
+    await pi.settled(2);
+    assert.equal(pi.requests.length, 2);
+  }
 });
 
 test('#5 latest B8: invoice routing and automatic invoice routing are not two proven premises', async t => {
@@ -6453,8 +6490,9 @@ const oldScopeDelivery = '已交付导出报表。';
 const oldScopeValidation = '导出报表样本验收通过。';
 const oldScopeSettled = oldScopeDelivery + oldScopeValidation;
 
-for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automatic', 'relabelled ordinary',
-  'legacy ordinary', 'classified ordinary', 'manual selection as automatic', 'natural no preset']) {
+for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automatic', 'wrong requirement link',
+  'result outside observation', 'relabelled ordinary', 'legacy ordinary', 'classified ordinary',
+  'manual selection as automatic', 'natural no preset']) {
   test(`#5 fresh B8: standalone audit after ${mode} settlement`, async t => {
     const ordinary = mode === 'legacy ordinary' || mode === 'classified ordinary';
     const oldGoal = ordinary ? oldScopeTask : 'Implement automatic invoice routing.';
@@ -6473,10 +6511,14 @@ for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automati
       const basis = claim(old, oldGoal);
       const anchor = ordinary ? '导出报表' : 'automatic invoice routing';
       const oldCheck = { requirement: basis, delivery: claim(earlier, delivery), validation: claim(earlier, validation), anchor,
-        automatic: { kind: ordinary ? 'ordinary' : 'automatic-verified', basis,
-          subject: mode === 'unrelated automatic' ? 'classifier' : anchor },
+        automatic: { kind: ordinary ? 'ordinary' : 'automatic-verified', basis, subject: anchor },
         observation: ordinary ? undefined : mode === 'manual selection as automatic' ? claim(earlier, observation)
-          : automaticObservation(mode === 'misbound automatic' ? latest : earlier, mode === 'unrelated automatic' ? unrelated : observation) };
+          : mode === 'unrelated automatic' ? { ...claim(earlier, unrelated), input: 'answer-unset', outcome: 'expected-result' }
+            : automaticObservation(mode === 'misbound automatic' ? latest : earlier, observation,
+              mode === 'wrong requirement link' ? requirement : basis,
+              mode === 'result outside observation' ? unrelated : mode === 'bound automatic'
+                ? 'automatic invoice routing returned Accounts Payable and matched the expected result.' : observation) };
+      if (mode === 'unrelated automatic') t.diagnostic(JSON.stringify({ old, earlier, oldCheck }));
       const legacy = ['legacy ordinary', 'relabelled ordinary'].includes(mode);
       return JSON.stringify({ action: 'completed', goal: audit.id, cover: coverFrom(v, old),
         ordinary: legacy ? [basis] : [], checks: [{ requirement, delivery: claim(latest, scopeDelivery),
