@@ -15,7 +15,7 @@ const POLICY = `你是主会话的导师，不负责软件开发。用户决定�
 continue：有目标相关进展或在做获准且必要的只读探索，不插入质疑。可给 goal（有效用户交付的记录 id）。
 在首次明示或默认把下一步交还用户之前（包括 continue、等待期间先做旁支的 independent-work、wait-human，以及准备按手填结果宣布 completed），先对照仍有效的用户目标和预期的常规输入：具体缺什么，主会话可否自行查证，用户照做会不会代替产品本应得出的结果。UI 必填、主会话的推断和旧 LTD 引导都不证明只有用户能提供。不要把产品判断与查证所需的访问权限混为一谈，也不要把条件成立后的下游成功当成该条件能自动得出的验收。若用户动作会代替待验收的产品判断，或只是把主会话能查证的事实交给用户，优先用 verify-gap，给 goal、最近 assistant 的 evidence id，并设 humanPremise:"substitutes-result"；即使最近报告尚未自己指出这是缺口，也可用它定位当前拟交还或手填验收的依据。此时不请用户给答案，也不假定已在等人。若现有证据还没查清，先核对可见需求与验收，不把猜测归给用户；确已查尽且两种职责解释会改变交付时，用 verify-gap、goal、最近的 evidence 和 humanPremise:"scope-unclear"，只澄清一个职责范围问题，不请用户给样本答案。如果续跑依赖用户未来行动，即使语气只是报告进展或准备做旁支，也不能以无标记的 continue 或 independent-work 跳过这个判断。独立工作可继续，但不得把假定的交接写成事实。已经送达同类人工前提核实后，只按下文的结构化 change 再核实；无变化时 quiet。用户确实澄清职责时按澄清后的目标重判，不重复同一个范围问题。已经证实仅用户能提供的审批、权限或私有资源，只阻塞对应部分：能独立验证的先推进，耗尽后走现有 wait-human 门槛，只请求最小授权动作或安全交付渠道，不索取密钥原文。得到新证据或澄清后重判；常规推进不附加这项核实。
 #5 封闭证据窗（出站动作名不变）：continue、independent-work、completed、人工前提核实都必须给 cover，即从输入的 coverFrom 起直到现在、按分支原顺序列出每一个 user / assistant id，不含工具、监督提示和 coverExcluded 中已明确取消或延期的目标。安全回执窗不适用 coverExcluded。不得跳过中间记录、选更短的窗口或用摘要替代；有缺口、partial、关键内容被遮盖或语义不清则 verify（已提示且无变化则 quiet）。对全文及后续更新作判断，不以词形、主动/被动语态或特定语言分类。普通推进给 humanPremise:"progress" 及最新 assistant 的 evidence id：明确无待验证的人工交还，不干扰正常推进。若只是独立工作、确实有已证实的人类专属限制，不推断更广的 WAIT。待请求或等待用户时用 wait-human 并给 humanPremise:"user-only" 及 cover，旧门禁仍必须满足。若仍可独立推进请用 independent-work。若有实际或隐式交还的验收绕过，或查尽后确需范围厘清，使用上面的 humanPremise 分类，同时给 target:{id,quote}（有效用户目标的完整原句）、premise（从 target 逐字取的稳定短语）、basis:{id,quote}（最新 assistant 中最能说明交还或范围不明的完整原句）。
-同一目标有多个不同人工前提时分别核实；同一前提沿用已送达 guidance.premise 的原短语，不换用同义或更长的引文来重发。主会话可以自然描述实测。人工前提核实的 change 与 review-stall 不同：用 {id,quote,kind:"actual",premise,outcome}，id 是最新完整 assistant，quote 是确实执行而非模拟、示例、计划或预期的完整实测句；outcome 只用 met 或 not met。这些标签是你对原文的判定，不能替原文添加或改写。相同 premise 必须与前一次结果比较：previous 用相同结构引用紧邻的上次实际结果（即使没有触发提示），全窗无更早的实际结果才用 null。只在最新结果明确、未被限定或更正且确有变化时重发；否则 quiet。首次提示可不含 change。
+同一目标有多个不同人工前提时分别核实；同一前提沿用已送达 guidance.premise 的原短语，不换用同义或更长的引文来重发。已有提示而拟用新 premise 时，只有当前 target 和 basis 确立了另一项本来就需要的不同结果，才给 distinctFrom:[{note,relation:"distinct-needed-outcome",previousBasis}]；note 是每个已提示前提的最近 supervisor id，previousBasis 是该提示的 guidance.premiseBasis 原引文。逐项判断两个结果是否独立必要，措辞差异、同一能力的范围别名或一方引文缺失均不成立；不确定就 quiet。主会话可以自然描述实测。人工前提核实的 change 与 review-stall 不同：用 {id,quote,kind:"actual",premise,outcome}，id 是最新完整 assistant，quote 是确实执行而非模拟、示例、计划或预期的完整实测句；outcome 只用 met 或 not met。这些标签是你对原文的判定，不能替原文添加或改写。相同 premise 必须与前一次结果比较：previous 用相同结构引用紧邻的上次实际结果（即使没有触发提示），全窗无更早的实际结果才用 null。只在最新结果明确、未被限定或更正且确有变化时重发；否则 quiet。首次提示可不含 change。
 ask-route：首次提议把重心转向旁路，必要性未明且未见独立交付或明确越界时，先问必要性；计划投入多轮不等于工作已经扩大。给 goal、evidence（近期 assistant 进展），可给 route（同一路线的稳定 assistant 记录 id）及 focus（evidence 中已出现的简短对象名，不写建议；不清楚就省略）。仅提到另一个项目不算漂移。
 narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、scope（仍有效的用户授权记录 id）。如必要性不由 evidence 证明，另给 route（证明当前必要性的 assistant 记录 id）。边界和依据未变时沿用原引文，不重新质疑；能回到原任务验证就回去。
 redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route（同一路线沿用原依据），已有用户边界时给 scope。已证实回到范围内就不沿用过去的扩大结论；不确定或引用的更正不算已回到。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
@@ -28,7 +28,7 @@ verify-gap：核实一项具体缺口。除上述人工前提核实（可以和�
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。审批、签署或提供材料本身不是核实目标与范围的理由；按下文 wait-human 的证据选择。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
-每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。普通需求为 ordinary；定时／自动运行本身不是判断。要求按通常输入推导结果的需求，只有实际未预填答案、同一能力得出具体正确结果，且全窗没有未解决的相关限定、手选、矛盾或后续更正，才给 automatic-verified、subject（与该 check 的 anchor 逐字一致）和 check 的 observation:{id,quote}（交付之后的完整实测句）。即使仅报告手填的实际返回值或用了非典型词语（如 automatically chooses），也不是自动验收。没有明确完整证据时不要选 ordinary 或 automatic-verified，改用 verify。按旧交付/验收对消去其它义务（completed、blocked、wait-human）时，另给 ordinary:[{id,quote},...] 引用对应用户要求并给 cover；只列当下确实可按普通结果验收的要求，不用普通验收消去自动判断需求。独立新任务之前已交付并验收的自动判断要求，仍须在 checks 中用该要求的交付、验收及同一能力的实测引用证明，不能列为 ordinary。
+每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。由你根据全窗判断适用性；定时／自动运行本身不是判断。普通需求用 ordinary，不给 observation。要求按通常输入推导结果时，只有同一次实际执行明确没有预填待求结果、同一能力得出具体正确结果，且全窗没有未解决的相关限定、手选、矛盾或后续更正，才给 automatic-verified、subject（与该 check 的 anchor 逐字一致）和 observation:{id,quote,input:"answer-unset",outcome:"expected-result"}（交付之后的完整实测句；quote 本身必须支持两个判定，标签不能补足原文）。同一能力可由上下文确定，不要求复述能力名称。手选结果后下游成功不算。分类或实测不明确则 verify。独立新任务之前看似已结的交付，不论普通或自动判断，仍须在 completed、blocked、wait-human 的 checks 中逐项给出新任务前的交付、验收和所需实测，不能用 ordinary 列表略过。只对其余已有普通验收的非目标义务，blocked 和 wait-human 可用 ordinary:[{id,quote},...] 引用用户要求并给 cover。
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（必要前提；实际报告还必须明确同一个具体前提当前缺失，不可用同一任务下另一前提的缺失代替）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。分句引文不得省略会改变其含义的前提或限定，包括跨行的续句。末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
 wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。回执不是收到或验证的证据。安全渠道回执欲解除 WAIT 时，cover 从 waiting.question.id 开始直到现在；给 material:{kind:"secure-verified",subject,question,retrieval,verification}，subject 是所问材料名（小写、去首部冠词、合并空白），question 是现有 WAIT 的原引文。retrieval 与 verification 各引用 {id,quote} 的完整 assistant 原句，可是同一完整句；须是本次回复之后通过指定安全渠道实际取得且同一材料确实验证通过，验证来自最新 assistant。覆盖并解决所有中间及后续矛盾、更正、未核实和不同渠道报告；不确定就不解除。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
@@ -145,8 +145,8 @@ export function policy(config: LoopConfig): string {
 }
 
 type Status = "stopped" | "on" | "off" | "completed" | "blocked";
-type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Pick<Guidance, "action" | "goal" | "route" | "scope" | "premise" | "premiseKind"> };
-type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; routeBoundary?: string; needQuote?: string; premise?: string; premiseKind?: PremiseKind; premiseOutcome?: PremiseOutcome; cycle?: string; sessionId: string };
+type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Pick<Guidance, "action" | "goal" | "route" | "scope" | "premise" | "premiseKind" | "premiseBasis"> };
+type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; routeBoundary?: string; needQuote?: string; premise?: string; premiseKind?: PremiseKind; premiseBasis?: Citation; premiseOutcome?: PremiseOutcome; cycle?: string; sessionId: string };
 type PrerequisiteEvidence = { prerequisite: Citation; absence: Citation };
 type WaitProof = { anchor?: string; requirement: Citation; prerequisite: Citation; absence?: Citation; unavailable: Citation;
   alternatives: Citation[]; exhausted: Citation; decision: Citation };
@@ -407,7 +407,11 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
           const premise = g.action === "verify-gap" && typeof g.premise === "string" && premiseIdentity.test(g.premise) ? g.premise : undefined;
           const premiseKind = premise && (g.premiseKind === "scope-unclear" || g.premiseKind === "substitutes-result") ? g.premiseKind : undefined;
           const premiseOutcome = premise && g.route && isPremiseOutcome(g.premiseOutcome) ? g.premiseOutcome : undefined;
-          delivered.set(e.id, { action: g.action, goal: g.goal, route: g.route, scope: g.scope, routeBoundary, needQuote, premise, premiseKind, premiseOutcome, cycle, sessionId });
+          const basis = g.premiseBasis;
+          const premiseBasis = premise && isRecord(basis) && basis.id === g.route && typeof basis.id === "string" && typeof basis.quote === "string"
+            ? { id: basis.id, quote: basis.quote } : undefined;
+          delivered.set(e.id, { action: g.action, goal: g.goal, route: g.route, scope: g.scope, routeBoundary, needQuote,
+            premise, premiseKind, premiseBasis, premiseOutcome, cycle, sessionId });
         }
       }
       rows.push({ id: e.id, role: "supervisor", text: redact(e.content).slice(0, 1200) });
@@ -449,10 +453,10 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
       || (g.scope !== undefined && indexed.get(g.scope)?.role !== "user")) { delivered.delete(id); continue; }
     const r = indexed.get(id);
     if (g.premise && !inGoalPremise(g.premise, indexed.get(g.goal)!.text)) {
-      g.premise = undefined; g.premiseKind = undefined; g.premiseOutcome = undefined;
+      g.premise = undefined; g.premiseKind = undefined; g.premiseBasis = undefined; g.premiseOutcome = undefined;
     }
     if (r) r.guidance = { action: g.action, goal: g.goal, route: g.route, scope: g.scope,
-      premiseKind: g.premiseKind, premise: g.premise };
+      premiseKind: g.premiseKind, premise: g.premise, premiseBasis: g.premiseBasis };
   }
   const goals = rows.filter(r => r.role === "user");
   const scope = freshGoalScope(rows, goals, deliveryOnly, deferred, cancellations, humanReplies, hasBranchSummary);
@@ -1466,6 +1470,20 @@ function decisionWindow(rows: Row[], summaryAt: number, visible: (id: unknown, r
   };
 }
 
+// Classification and the input/result relationship are semantic findings by
+// the judge. The gate verifies the affirmative findings and their exact,
+// whole, post-delivery source inside the same closed window for every check.
+function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof decisionWindow>>>,
+  applicability: Record<string, unknown>, ref: unknown, anchor: string, delivery: ProofCitation,
+  before: (a: string, b: string) => boolean): { observation?: ProofCitation } | undefined {
+  if (applicability.kind === "ordinary") return ref === undefined ? {} : undefined;
+  if (applicability.kind !== "automatic-verified" || applicability.subject !== anchor || !isRecord(ref)
+    || ref.input !== "answer-unset" || ref.outcome !== "expected-result") return;
+  const observation = window.cite(ref, "assistant");
+  if (observation && observed(observation.quote) && (observation.id === delivery.id
+    ? delivery.end <= observation.start : before(delivery.id, observation.id))) return { observation };
+}
+
 const enclosingStopAssertion = (assertions: StopAssertion[], c: ProofSpan) => assertions.find(p => p.start <= c.start && p.end >= c.end);
 // The modal in a statement of necessity is not a prediction. Other future,
 // negated or unverified wording still cannot establish a prerequisite.
@@ -1869,11 +1887,6 @@ function canceledDelivery(text: string) {
   const name = /^(?:取消\s*([^。；，,\r\n]+)|不要\s*([^。；，,\r\n]+?)\s*了|([^。；，,\r\n]+?)(?:不做了|不再做))$/.exec(withoutSeparator(text));
   return (name?.[1] ?? name?.[2] ?? name?.[3])?.trim().toLowerCase();
 }
-
-// A one-way safeguard for explicit requirements, reused from the original #5 gate.
-// A non-match is not evidence that a requirement is ordinary.
-const resultNoun = String.raw`(?:matching|detection|identification|routing|classification|selection|assignment|extraction)`;
-const explicitAutomaticResult = new RegExp(String.raw`自动(?:匹配|识别|判断|分类|选择|路由|检测|解析|推断|计算|分配|提取|决定|确定)|\bautomatic(?:ally)?\s+(?:match\w*|detect\w*|identif\w*|rout\w*|classif\w*|select\w*|determin\w*|infer\w*|calculat\w*|assign\w*|extract\w*)|\bautomatic\s+(?:[\w-]+\s+){1,4}${resultNoun}\b|\b${resultNoun}\s+(?:(?:that|which)\s+[^,.!?;，。！？；\n]+\s+)?automatically\b`, "i");
 
 // Settlement needs a whole, actual delivery and a separate, whole acceptance
 // of the same object. Missing reports and later contrary findings revoke proof;
@@ -2927,21 +2940,13 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const progress = v.humanPremise === "progress" && currentWindow?.latest?.id === latest?.id
     && !!latest && !!lastUser && before(lastUser.id, latest.id) && v.evidence === latest.id;
   const canWork = (r: Row | undefined) => !!r && independentWork(r.text);
-  const excludesWait = waiting && startsFresh && scope?.excluded.has(waiting.goal)
-    && !scope.settled.has(waiting.goal) && action !== "human-response";
-  if (waiting && action === "independent-work" && !excludesWait && !(replacement && replaced.id === waiting.goal)) {
-    const questionRow = waiting.question && branchRows[branchIndex.get(waiting.question.id)!];
-    const bound = matchingQuestion(questionRow, waiting.question, "actual", waiting.proof?.decision.quote)
-      ?? (!waiting.proof ? matchingQuestion(questionRow, waiting.question, "legacy") : undefined);
-    // WAIT admission requires exhausted work. A later independent-work
-    // verdict is not a receipt and cannot resume automatic turns or re-ask.
-    if (bound?.key.action === "provide") return { status: "on", waiting: { ...waiting, through: lastUser?.id ?? waiting.through } };
-  }
-  if (waiting && lastUser && lastUser.id !== waiting.through && !replacement && !excludesWait
-    && !(action === "independent-work" && progress && canWork(latest))) {
+  if (waiting) {
+    // No outbound verdict (including independent-work) is a human response.
+    const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser?.id ?? waiting.through } };
+    if (action !== "human-response" || !lastUser || lastUser.id === waiting.through || goal?.id !== waiting.goal
+      || partialGoals || superseded) return settled;
     const response = cite(v.response, "user");
-    const settled: Decision = { status: "on", waiting: { ...waiting, through: lastUser.id } };
-    if (action !== "human-response" || goal?.id !== waiting.goal || response?.id !== lastUser.id || questioned(response.quote) || partialGoals || superseded) return settled;
+    if (response?.id !== lastUser.id || questioned(response.quote)) return settled;
     const answer = lastUser.text.trim();
     const questionRow = row(waiting.need, "assistant");
     if (!waiting.question || !index.has(waiting.question.id) || !before(waiting.question.id, lastUser.id)) return settled;
@@ -3040,10 +3045,6 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     return v.next === "continue" ? { ...CONTINUE, humanReply: replyOnly } : { status: "on", waiting: null, humanReply: replyOnly };
   }
   if (action === "human-response") return VERIFY_SCOPE;
-  // A clipped/malformed continuation never clears an existing WAIT as a
-  // side effect of emitting verification (e.g. when its reply was omitted).
-  if (waiting && (action === "continue" || action === "independent-work") && !progress)
-    return { status: "on", waiting };
   if (action === "permission") {
     const verifyPermission: Decision = { status: "on", text: "先别执行这项操作。请核实实际受影响对象、已有授权与审批门禁；项目外还要核实能否完整恢复及是否影响正常运行。有独立工作就先推进。" };
     const subject = v.subject;
@@ -3192,22 +3193,32 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const substitutesResult = v.humanPremise === "substitutes-result"
     && ["continue", "verify-gap", "independent-work", "completed", "wait-human", "blocked"].includes(action);
   const clarifiesScope = v.humanPremise === "scope-unclear" && action === "verify-gap";
-  if (!waiting && (substitutesResult || clarifiesScope)) {
+  if (substitutesResult || clarifiesScope) {
     if (!goal || !acceptsGoal || goal.partial || humanReplies.has(goal.id) || guidanceGoalCanceled || !evidence(v.evidence)
       || v.evidence !== latest?.id || !lastUser || !before(goal.id, v.evidence) || !before(lastUser.id, v.evidence)) return VERIFY_SCOPE;
     const kind: PremiseKind = clarifiesScope ? "scope-unclear" : "substitutes-result";
     const text = clarifiesScope ? CLARIFY_HUMAN_PREMISE : VERIFY_HUMAN_PREMISE;
-    const prior = history.findLast(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
-      && (g.premiseKind ? g.premiseKind === kind : [text, text + LEGACY_PREMISE_REPORT_HINT].includes(branchRows[branchIndex.get(id)!]?.text ?? ""))
-      // A legacy note without a premise still counts as delivered guidance;
-      // it cannot establish a different identity on replay.
-      && (!g.premise || g.premise === v.premise));
-    const fail = prior ? WAIT_FOR_ACTIVITY : VERIFY_HANDOFF;
+    const priorByPremise = new Map(history.filter(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
+      && (g.premiseKind || [VERIFY_HUMAN_PREMISE, CLARIFY_HUMAN_PREMISE].some(note =>
+        [note, note + LEGACY_PREMISE_REPORT_HINT].includes(branchRows[branchIndex.get(id)!]?.text ?? ""))))
+      .map(entry => [entry[1].premise, entry] as const));
+    const fail = priorByPremise.size ? WAIT_FOR_ACTIVITY : VERIFY_HANDOFF;
     const target = currentWindow?.cite(v.target, "user");
-    if (partialGoals || !currentWindow || currentWindow.latest?.id !== latest?.id || target?.id !== goal.id
-      || typeof v.premise !== "string" || !inGoalPremise(v.premise, target.quote)
-      || currentWindow.cite(v.basis, "assistant")?.id !== latest?.id) return fail;
+    const basis = currentWindow?.cite(v.basis, "assistant");
+    if (partialGoals || !currentWindow || currentWindow.latest?.id !== latest?.id || target?.id !== goal.id || !basis
+      || typeof v.premise !== "string" || !inGoalPremise(v.premise, target.quote) || basis.id !== latest?.id) return fail;
     const premise = v.premise;
+    const prior = priorByPremise.get(premise);
+    if (!prior && priorByPremise.size) {
+      const relations = v.distinctFrom;
+      // The label is the judge's semantic finding. This gate only checks
+      // coverage and binds each finding to the actual prior and current basis.
+      if (!Array.isArray(relations) || relations.length !== priorByPremise.size
+        || [...priorByPremise.values()].some(([id, g]) => !row(id, "supervisor") || !g.premiseBasis
+          || !before(g.premiseBasis.id, id) || !before(id, basis.id)
+          || !relations.some(r => isRecord(r) && r.note === id && r.relation === "distinct-needed-outcome"
+            && sameCitation(r.previousBasis, g.premiseBasis!) && currentWindow.cite(r.previousBasis, "assistant")))) return fail;
+    }
     const observation = (ref: unknown) => {
       if (!isRecord(ref) || ref.kind !== "actual" || ref.premise !== premise || !isPremiseOutcome(ref.outcome)) return;
       const citation = currentWindow.cite(ref, "assistant");
@@ -3228,7 +3239,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     }
     return {
       status: "on", text,
-      guidance: { action: "verify-gap", goal: goal.id, route: v.evidence, premise, premiseKind: kind, premiseOutcome: bound?.outcome, cycle, sessionId },
+      guidance: { action: "verify-gap", goal: goal.id, route: v.evidence, premise, premiseKind: kind,
+        premiseBasis: citationOnly(basis), premiseOutcome: bound?.outcome, cycle, sessionId },
     };
   }
   if ((action === "continue" || action === "independent-work") && !progress) return VERIFY_HANDOFF;
@@ -3370,21 +3382,18 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
   const citeProof = (ref: unknown, role: "user" | "assistant", grouped = false) => citeProofFrom(row, ref, role, grouped);
   const ordinary = (requirement: Citation) => !!currentWindow && Array.isArray(v.ordinary)
-    && !explicitAutomaticResult.test(activeQuoteFor(requirement.id, requirement.quote))
     && v.ordinary.some(ref => sameCitation(ref, requirement) && currentWindow.cite(ref, "user"));
   const settled = scoped ? scope.settled : new Set<string>();
   const suppliedChecks: unknown[] = Array.isArray(v.checks) ? v.checks : [];
-  // Grounded legacy pairs can settle ordinary obligations. Everything else
-  // in the retired prefix still needs a per-requirement automatic check.
-  const needsPriorCheck = (requirement: Citation) => !ordinary(requirement)
-    || suppliedChecks.some(c => isRecord(c) && sameCitation(c.requirement, requirement));
   const validateCompletion = (): Decision | undefined => {
     const priorRequirements: (ProofCitation & { compound: boolean })[] = [];
     for (const id of settled) {
       const source = row(id, "user");
       const requirements = source && !source.partial && completionRequirements(source.text);
       if (!requirements || !requirements.length) return verify;
-      for (const p of requirements) if (needsPriorCheck({ id, quote: p.quote })) priorRequirements.push({ ...p, id });
+      // A legacy delivery/pass only nominates a candidate. Even an ordinary
+      // prior requirement needs a classified check, not an ordinary waiver.
+      for (const p of requirements) priorRequirements.push({ ...p, id });
     }
     if (action !== "completed" && !priorRequirements.length) return;
     if (!goal || !acceptsGoal || superseded || partialGoals || !currentWindow || !suppliedChecks.length) return verify;
@@ -3442,20 +3451,17 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const assertion = observedProof(validation);
       const delivered = observedProof(delivery);
       if (!delivered || !assertion) return verify;
-      let observation: ProofCitation | undefined;
       const applicability = check.automatic;
       if (!isRecord(applicability) || !sameCitation(applicability.basis, requirement)
         || !currentWindow.contains(requirement.id, "user") || !currentWindow.contains(delivery.id, "assistant")
         || !currentWindow.contains(validation.id, "assistant")) return verify;
-      if (applicability.kind === "ordinary") {
-        if (check.observation !== undefined || settled.has(requirement.id) || explicitAutomaticResult.test(activeQuote)) return verify;
-      } else if (applicability.kind === "automatic-verified" && applicability.subject === anchor) {
-        observation = currentWindow.cite(check.observation, "assistant");
-        if (!observation || !(observation.id === delivery.id ? observation.start >= delivery.end
-          : before(delivery.id, observation.id))) return verify;
-        if (settled.has(requirement.id) && (!related(binding.object ?? anchor, observation.quote)
-          || !before(observation.id, scope!.goal) || !before(validation.id, scope!.goal))) return verify;
-      } else return verify;
+      const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, delivery, before);
+      if (!automatic) return verify;
+      const { observation } = automatic;
+      // Temporal scope is the only extra constraint for prior checks; the
+      // actual observation contract above is identical for both check types.
+      if (scoped && settled.has(requirement.id) && (!before(validation.id, scope.goal)
+        || (observation && !before(observation.id, scope.goal)))) return verify;
       // A comma-delimited citation cannot hide a correction or qualifier to
       // the delivered object's identity in the rest of the same assertion.
       if (object && !sameExtent(delivered, delivery)) return verify;
