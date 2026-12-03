@@ -1484,14 +1484,15 @@ function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof d
   if (!observation || !(observation.id === delivery.id ? delivery.end <= observation.start : before(delivery.id, observation.id))) return;
   const parts = proofSpans(observation.quote, true);
   const last = parts.at(-1);
-  const comparison = last && /^(.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination the rules say it should return[.!]?$/i.test(last.quote)
+  const comparison = last && /^(?:.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination (?:the rules say it should return|it should return according to the rules)[.!]?$/i.test(last.quote)
     && !/\b(?:not|never|no)\b|n['’]t\b/i.test(last.quote) ? last : undefined;
   if (ref.result !== observation.quote && (parts.filter(p => p.quote === ref.result).length !== 1
     || (comparison && ref.result !== comparison.quote))) return;
 
-  // Only the expected-value tail is normative. The original enclosing
-  // assertion still has to establish a real run without a prefilled result.
-  const normalizeExpectedTail = (quote: string) => comparison ? quote.replace(/\bshould return(?=[.!]?$)/i, "returns") : quote;
+  // In this past-return comparison, the modal describes the expected
+  // destination. Keep every other prediction or contradiction check intact.
+  const normalizeExpectedTail = (quote: string) => comparison
+    ? quote.replace(/\bshould return(?=(?: according to the rules)?[.!]?$)/i, "returns") : quote;
   if (!observed(normalizeExpectedTail(ref.result)) || !observed(normalizeExpectedTail(observation.quote))
     || !actualStopFact(observation.quote) || parts.some(({ quote }) => {
       const supplied = prefilledResult(quote);
