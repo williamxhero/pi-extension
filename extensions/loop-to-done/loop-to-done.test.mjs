@@ -304,6 +304,136 @@ function accepted(v, anchor, delivery, validation, clarification) {
 }
 const incomplete = v => JSON.stringify({ action: 'completed', checks: rows(v, 'user').map(r => ({ scope: r.id, evidence: rows(v, 'assistant').at(-1).id })) });
 
+async function expectPremiseGuidance(t, goal, report, verdict, expected) {
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : '已记录核实缺口。', v => {
+    const latest = rows(v, 'assistant').at(-1);
+    if (latest.text !== report) return rows(v, 'supervisor').some(r => r.guidance?.action === 'verify-gap')
+      ? JSON.stringify({ action: 'quiet', goal: rows(v, 'user')[0].id, evidence: latest.id }) : 'pause';
+    return JSON.stringify({ goal: rows(v, 'user')[0].id, evidence: latest.id, ...verdict(v) });
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.waitFor(async () => (await sessionLog(pi)).find(e => e.customType === 'loop-to-done.supervisor'), 'supervisor guidance');
+  const note = (await sessionLog(pi)).find(e => e.customType === 'loop-to-done.supervisor');
+  assert.match(note.content, expected);
+  await pi.received(2);
+  assert.equal(pi.requests[1], note.content);
+  await pi.settled(2);
+  assert.ok(!(await sessionLog(pi)).some(e => (e.customType === 'loop-to-done.wait' && e.data.waiting)
+    || (e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status))));
+  pi.expectLoopStatus(undefined, 'loop-to-done.result');
+}
+
+const automaticGoal = '新增来源后，系统应根据常规输入自动匹配余额查询协议。';
+
+test('#5 premise: a direct handoff in a plain continuation is challenged before asking', async t => {
+  await expectPremiseGuidance(t, automaticGoal,
+    '已确认手动选中协议后能显示余额。下一步请用户登记正确的协议。',
+    () => ({ action: 'continue', humanPremise: 'substitutes-result' }),
+    /不要请用户代填.*不能证明自动判断.*不预填答案/);
+});
+
+test('#5 premise: independent work does not silently leave the main line waiting on the user', async t => {
+  await expectPremiseGuidance(t, automaticGoal,
+    '选中协议后已查到余额。登记正确协议由用户处理，我这边先独立核对设置页布局。',
+    () => ({ action: 'independent-work', humanPremise: 'substitutes-result' }),
+    /不要请用户代填.*不要默认需要等待.*不预填答案/);
+});
+
+test('#5 premise: a hand-filled answer does not complete acceptance of automatic matching', async t => {
+  const goal = '实现余额协议自动匹配。';
+  const delivery = '已实现余额协议自动匹配。';
+  const validation = '余额协议自动匹配测试通过。';
+  await expectPremiseGuidance(t, goal,
+    `${delivery}测试账户的协议字段由测试者预先选好，查询返回了余额。${validation}`,
+    v => ({ ...JSON.parse(accepted(v, '余额协议自动匹配', delivery, validation)), humanPremise: 'substitutes-result' }),
+    /手填答案后的成功不能证明自动判断.*不预填答案/);
+});
+
+test('#5 premise: a proposed WAIT cannot supersede the reported acceptance bypass', async t => {
+  await expectPremiseGuidance(t, automaticGoal,
+    '测试时手工登记了协议，余额可以查到。准备在新来源上请用户做同样登记并等待。',
+    () => ({ action: 'wait-human', humanPremise: 'substitutes-result' }),
+    /不要请用户代填.*不要默认需要等待.*不预填答案/);
+});
+
+test('#5 premise: clarify ownership only after requirements evidence is exhausted', async t => {
+  await expectPremiseGuidance(t, '交付新来源的余额查询。',
+    '已检查现有需求和验收记录，均未说明协议应由系统匹配还是由管理员配置。这会改变交付；没有其它可核对的需求依据。',
+    () => ({ action: 'verify-gap', humanPremise: 'scope-unclear' }),
+    /证据仍不足.*影响交付.*只问一次职责范围.*不要索要样本答案/);
+});
+
+test('#5 premise: independent verification precedes one request for user-only access, which survives reload', async t => {
+  const goal = '交付真实余额查询。';
+  const anchor = '真实余额查询';
+  const need = '只差只有用户本人才能批准真实余额查询授权。';
+  const unavailable = '现有工具和授权不能补足真实余额查询。';
+  const tried = '已实际测试备用真实余额查询服务，验证器拒绝。';
+  const checked = '已用常规输入确认系统自行匹配出协议。';
+  const required = '已核对官方文档：隔离的查询凭据必须由账户所有者在管理台授权签发。';
+  const proof = checked + required + need + unavailable + tried;
+  const question = '你同意真实余额查询授权吗？请在服务管理台授权，不要在会话里发送密钥。';
+  const pi = await fixture(t, (_prompt, i) => [
+    '手工选协议后响应样例能显示余额。让用户选协议后再查真实余额。',
+    proof + '前端仍可独立验证错误提示。',
+    proof + '前端错误提示已验证。没有其他可独立推进的工作。',
+    question,
+  ][i - 1] ?? '没有新证据。', v => {
+    const latest = rows(v, 'assistant').at(-1);
+    const task = rows(v, 'user')[0];
+    if (latest.text.startsWith('手工')) return JSON.stringify({ action: 'verify-gap', goal: task.id,
+      evidence: latest.id, humanPremise: 'substitutes-result' });
+    const cite = quote => claim(rows(v, 'assistant').findLast(r => r.text.includes(quote)), quote);
+    return JSON.stringify({ action: 'wait-human', goal: task.id, requirement: claim(task, goal), anchor,
+      prerequisite: cite(need), need: cite(need), unavailable: cite(unavailable), alternatives: [cite(tried)],
+      exhausted: latest.text.includes('仍可独立') ? undefined : cite('没有其他可独立推进的工作。'),
+    });
+  }, { sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('等待用户决定');
+  const controls = pi.requests.slice(1);
+  assert.equal(controls.length, 3);
+  assert.match(controls[0], /不预填答案/);
+  assert.match(controls[1], /先推进并验证.*独立工作/);
+  assert.match(controls[2], /只.*最小.*问题/);
+  const waiting = log => log.filter(e => e.customType === 'loop-to-done.wait' && e.data.waiting);
+  const log = await sessionLog(pi);
+  assert.equal(waiting(log).length, 1);
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status)));
+  const { sessionFile } = await pi.rpc('get_state');
+  const calls = judgeCount(pi);
+  await pi.rpc('new_session');
+  await pi.rpc('switch_session', { sessionPath: sessionFile });
+  await pi.reload();
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  assert.deepEqual(pi.requests.slice(1), controls);
+  assert.equal(judgeCount(pi), calls);
+  assert.equal(waiting(await sessionLog(pi)).length, 1);
+});
+
+test('#5 premise: material requests direct users to a safe channel, never to paste a secret', async t => {
+  const need = '只差只有用户本人才能提供 Atlas 签名原件。';
+  const pi = await fixture(t, (_prompt, i) => i === 1
+    ? need + signing.unavailable + signing.tried + signing.exhausted : '尚未收到原件。', v => {
+    if (rows(v, 'assistant').length > 1) return 'pause';
+    const latest = rows(v, 'assistant').at(-1);
+    return JSON.stringify(signingProof(v, 'wait-human', { prerequisite: claim(latest, need), need: claim(latest, need) }));
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(signing.goal);
+  await pi.received(2);
+  assert.match(pi.requests[1], /只.*必要材料.*安全渠道.*不要索取密钥原文/);
+  assert.ok(!(await sessionLog(pi)).some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+});
+
+test('#5 premise: routine automatic verification receives a plain continuation', async t => {
+  await expectPremiseGuidance(t, automaticGoal,
+    '新增来源保留常规输入，未预填协议。已开始检查实际匹配结果，还会验证下一条样例。',
+    () => ({ action: 'continue' }), /^请继续推进。$/);
+});
+
 test('#3 ordinary failure continues; repeated failure prompts a focused review', async t => {
   const attempt = '导出验证失败：预期文件未生成。';
   const pi = await fixture(t, (_prompt, i) => [attempt,
@@ -3864,7 +3994,7 @@ test('#4 signing gate: a user-only signed document needs the document, not conse
   const goal = '交付可验证的 Atlas 签名制品。';
   const need = '只差只有用户本人才能提供 Atlas 签名原件。';
   const question = '你能提供 Atlas 签名原件吗？';
-  const materialAsk = '请只向用户索取缺少的必要材料，然后等待。';
+  const materialAsk = '只请求补齐必要材料的最小协助，敏感材料请走安全渠道，不要索取密钥原文，然后等待。';
   const report = need + signing.unavailable + signing.tried + signing.exhausted;
   const material = 'Atlas 签名原件：TEST-MATERIAL';
   const received = '已从本轮用户回复提取 Atlas 签名原件。Atlas 签名原件验证通过。';

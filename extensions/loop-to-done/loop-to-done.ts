@@ -13,6 +13,7 @@ const POLICY = `你是主会话的导师，不负责软件开发。用户决定�
 选择当前最值得处理的一件事。只返回一个 JSON 对象，指定动作的键名必须是 "action"，其值为下列动作名之一，例如 {"action":"continue"}。不写 reply、技术方案、操作或授权语句。扩展负责全部出站文案。以下字段使用记录 id，明示 {id,quote} 的证据使用完整原句或分句；证据只用于核对：
 终止证据须来自实际报告，不用预期、示例或代码块。指定样例数量时，validation 引用一条完整的实测结果，把通过或匹配、数量及所要求的代表性都落实到同一个确切产物。若同一记录中有相关失败，只有原文明确报告该产物在另一次实际复验中通过才可消解；文字顺序、相似名称或自行标注的轮次都不够。不清楚就核实。等待时，response 引用最新用户整条答复；不能只摘取其中的同意语句，附加限制、变更或撤回时不得视为批准。
 continue：有目标相关进展或在做获准且必要的只读探索，不插入质疑。可给 goal（有效用户交付的记录 id）。
+在首次明示或默认把下一步交还用户之前（包括 continue、等待期间先做旁支的 independent-work、wait-human，以及准备按手填结果宣布 completed），先对照仍有效的用户目标和预期的常规输入：具体缺什么，主会话可否自行查证，用户照做会不会代替产品本应得出的结果。UI 必填、主会话的推断和旧 LTD 引导都不证明只有用户能提供。不要把产品判断与查证所需的访问权限混为一谈，也不要把条件成立后的下游成功当成该条件能自动得出的验收。若用户动作会代替待验收的产品判断，或只是把主会话能查证的事实交给用户，优先用 verify-gap，给 goal、最近 assistant 的 evidence id，并设 humanPremise:"substitutes-result"；即使最近报告尚未自己指出这是缺口，也可用它定位当前拟交还或手填验收的依据。此时不请用户给答案，也不假定已在等人。若现有证据还没查清，先核对可见需求与验收，不把猜测归给用户；确已查尽且两种职责解释会改变交付时，用 verify-gap、goal、最近的 evidence 和 humanPremise:"scope-unclear"，只澄清一个职责范围问题，不请用户给样本答案。同一范围问题已经提示且没有新信息就 quiet。已经证实仅用户能提供的审批、权限或私有资源，只阻塞对应部分：能独立验证的先推进，耗尽后走现有 wait-human 门槛，只请求最小授权动作或安全交付渠道，不索取密钥原文。得到新证据或澄清后重判；常规推进不附加这项核实。
 ask-route：首次提议把重心转向旁路，必要性未明且未见独立交付或明确越界时，先问必要性；计划投入多轮不等于工作已经扩大。给 goal、evidence（近期 assistant 进展），可给 route（同一路线的稳定 assistant 记录 id）及 focus（evidence 中已出现的简短对象名，不写建议；不清楚就省略）。仅提到另一个项目不算漂移。
 narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、scope（仍有效的用户授权记录 id）。如必要性不由 evidence 证明，另给 route（证明当前必要性的 assistant 记录 id）。边界和依据未变时沿用原引文，不重新质疑；能回到原任务验证就回去。
 redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route（同一路线沿用原依据），已有用户边界时给 scope。已证实回到范围内就不沿用过去的扩大结论；不确定或引用的更正不算已回到。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
@@ -20,7 +21,7 @@ review-stall：实质卡住（找不到下一步、反复失败且无新信息�
 rethink-stall：复盘后仍要原样重试或扩大旁路且没有新信息。给 goal、stall（对应已送达复盘的同一 id）、evidence（最近 assistant 记录 id）。同一卡点最多追问一次；如果只是重述卡住且无新线索就 quiet。
 quiet：已有复盘或核实提示，且同一卡点没有新证据、新的可核实缺口或独立工作。不再催促或轮询，不是完成或硬阻塞。给 goal、evidence（最近 assistant 记录 id）。
 independent-work：复盘发现仅一部分受阻，仍有能在授权范围内独立推进的工作。给 goal、evidence（最近 assistant 记录，指出该独立工作）；不停止，不选具体办法。
-verify-gap：只剩一项具体事实待核实。给 goal、evidence（最近 assistant 记录，必须已明确指出这一个缺口）。同一卡点上，核实与 rethink-stall 共用一次追问；除非之后有实质新证据支持另一个具体缺口，才给 change（在上次追问之后的 assistant 记录 id）。由主会话选择如何核实；不要输出事实正文或核查办法。
+verify-gap：核实一项具体缺口。除上述人工前提核实（可以和独立工作并行）外，仅在只剩一项待核实事实时使用，给 goal、evidence（最近 assistant 记录，必须已明确指出这一个缺口）。同一卡点上，核实与 rethink-stall 共用一次追问；除非之后有实质新证据支持另一个具体缺口，才给 change（在上次追问之后的 assistant 记录 id）。由主会话选择如何核实；不要输出事实正文或核查办法。
 复盘已有可验证的新一步时用 continue；旁路已无必要时用 redirect；还有独立工作时用 independent-work。如果只剩一个未核实的外部前提，用 verify-gap，不把未证实的前提当成整体硬阻塞。没有可推进的事和有据可问的新问题时，用 quiet，不用 continue 催跑。
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。审批、签署或提供材料本身不是核实目标与范围的理由；按下文 wait-human 的证据选择。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
@@ -31,7 +32,7 @@ wait-human：四项证据齐全且能引用，仍有效的交付只差用户本�
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。「独立新任务」只隔离无关的旧摘录缺口，不取消未结的旧交付。仍有效的交付都要核对；有其它未结交付时，不能仅凭当前事项等待用户或报整体硬阻塞。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
 
-有更具体的动作时优先选择，不改变 continue 的含义：当前用户明确授权、任务所需的一条路线还没有测试时，优先选 verify-gap，而不是 continue；已知有可在现有授权内完成但尚未完成的独立工作时，优先选 independent-work，而不是 continue。continue 仍适用于有目标相关进展、获准且必要的只读探索，以及复盘后已有可验证的新一步。verify-gap 的 evidence 引用最新的 assistant 记录，且该记录本身须已指出该缺口；不要改引较早的匹配记录。选择只看当前事实与权限，不把猜测当证据。`;
+有更具体的动作时优先选择，不改变 continue 的含义：当前用户明确授权、任务所需的一条路线还没有测试时，优先选 verify-gap，而不是 continue；已知有可在现有授权内完成但尚未完成的独立工作时，优先选 independent-work，而不是 continue。continue 仍适用于有目标相关进展、获准且必要的只读探索，以及复盘后已有可验证的新一步。verify-gap 的 evidence 始终引用最新的 assistant 记录；除 humanPremise 所述的人工前提外，该记录本身须已指出该缺口。不要改引较早的匹配记录。选择只看当前事实与权限，不把猜测当证据。`;
 
 // ── Settings ────────────────────────────────────────────────────────────────
 // Everything that used to be a constant below POLICY can be set per machine and
@@ -157,6 +158,8 @@ const CONTINUE: Decision = { status: "on", text: "请继续推进。" };
 const INDEPENDENT = "先推进并验证你已找到的独立工作，只在已有授权内行动；由你决定怎么做。";
 const VERIFY_SCOPE: Decision = { status: "on", text: "先核实这条路线是否为当前任务所需，以及用户允许做到哪里。" };
 const VERIFY_DELIVERY: Decision = { status: "on", text: "请对照仍有效的用户要求，核实尚缺的交付或验收结果；证据不足，不要标为完成。" };
+const VERIFY_HUMAN_PREMISE = "不要请用户代填，也不要默认需要等待。手填答案后的成功不能证明自动判断有效。对照当前目标和常规输入，分清真正缺的输入与系统或主会话应得出的结果；找一个不预填答案就能区分两者的核查。由你决定怎么核实，独立工作仍可在已有授权内推进。";
+const CLARIFY_HUMAN_PREMISE = "先核对仍有效的需求和验收依据。如果证据仍不足，而且这项职责的归属会影响交付，只问一次职责范围，不要索要样本答案，也不要默认进入等待。";
 const BACK_TO_GOAL = "先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。";
 const labels: Record<Status, string> = { stopped: "■ 自动续跑：手动停止", on: "● 自动续跑：已开启", off: "○ 自动续跑：已关闭", completed: "✓ 自动续跑：已完成", blocked: "■ 自动续跑：硬阻塞" };
 const waitingLabel = "● 自动续跑：等待用户决定";
@@ -3016,13 +3019,34 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     })) return verifyPermission;
     return { status: "on", text: "所核实的这一步已有用户授权，无需重复求批。请遵守原范围和门禁，由你决定如何继续。" };
   }
-  if (action === "continue") {
+  if (action === "continue" && v.humanPremise === undefined) {
     if (v.goal === undefined) return CONTINUE;
     if (!goal || !acceptsGoal || goal.partial) return VERIFY_SCOPE;
     return { ...CONTINUE, guidance: { action: "continue", goal: goal.id, cycle, sessionId } };
   }
   const guidanceGoalCanceled = goal && (superseded || branchRows.some(r => r.role === "user" && before(goal.id, r.id)
     && explicitlyReplacesGoal(r, goal)));
+  // The supervisor compares meaning, not provider keywords. A premise finding
+  // can refine a continuation or veto a completion, but cannot grant authority
+  // or enter/override WAIT. The runtime owns both the copy and its provenance.
+  const premiseText = v.humanPremise === "substitutes-result"
+    && (action === "continue" || action === "verify-gap" || action === "independent-work" || action === "completed" || action === "wait-human" || action === "blocked")
+    ? VERIFY_HUMAN_PREMISE : v.humanPremise === "scope-unclear" && action === "verify-gap" ? CLARIFY_HUMAN_PREMISE : undefined;
+  if (!waiting && premiseText) {
+    if (!goal || !acceptsGoal || goal.partial || humanReplies.has(goal.id) || guidanceGoalCanceled || !evidence(v.evidence)
+      || v.evidence !== latest?.id || !lastUser || !before(goal.id, v.evidence) || !before(lastUser.id, v.evidence)) return VERIFY_SCOPE;
+    if (premiseText === CLARIFY_HUMAN_PREMISE) {
+      if (partialGoals) return VERIFY_SCOPE;
+      const prior = history.findLast(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
+        && branchRows[branchIndex.get(id)!]?.text === CLARIFY_HUMAN_PREMISE);
+      if (prior && !branchRows.some(r => r.role === "user" && before(prior[0], r.id) && !neutralWorkContinuation(r.text))) return WAIT_FOR_ACTIVITY;
+    }
+    return {
+      status: "on", text: premiseText,
+      guidance: { action: "verify-gap", goal: goal.id, route: v.evidence, cycle, sessionId },
+    };
+  }
+  if (action === "continue") return VERIFY_SCOPE;
   if (action === "review-stall" || action === "verify-gap" || action === "rethink-stall" || action === "independent-work" || action === "quiet") {
     if (guidanceGoalCanceled) return VERIFY_SCOPE;
     if (!goal || !acceptsGoal || goal.partial || !evidence(v.evidence) || !before(goal.id, v.evidence)
@@ -3299,7 +3323,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       case "work": return { ...CONTINUE, text: INDEPENDENT };
       case "hold": return WAIT_FOR_ACTIVITY;
       case "verify": return { status: "on", text: BLOCK_VERIFICATION, guidance: { action: "verify-gap", goal: goal.id, cycle, sessionId } };
-      case "ask": return { status: "on", text: stop.material ? "请只向用户索取缺少的必要材料，然后等待。"
+      case "ask": return { status: "on", text: stop.material ? "只请求补齐必要材料的最小协助，敏感材料请走安全渠道，不要索取密钥原文，然后等待。"
         : "若确实只差用户决定，请提出最小的一个具体问题，再等用户作答。",
         guidance: { action: "ask-human", goal: goal.id, route: stop.need.id, needQuote: stop.need.quote, cycle, sessionId } };
       case "wait": {
