@@ -3026,23 +3026,20 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   }
   const guidanceGoalCanceled = goal && (superseded || branchRows.some(r => r.role === "user" && before(goal.id, r.id)
     && explicitlyReplacesGoal(r, goal)));
-  // The supervisor compares meaning, not provider keywords. A premise finding
-  // can refine a continuation or veto a completion, but cannot grant authority
-  // or enter/override WAIT. The runtime owns both the copy and its provenance.
-  const premiseText = v.humanPremise === "substitutes-result"
-    && (action === "continue" || action === "verify-gap" || action === "independent-work" || action === "completed" || action === "wait-human" || action === "blocked")
-    ? VERIFY_HUMAN_PREMISE : v.humanPremise === "scope-unclear" && action === "verify-gap" ? CLARIFY_HUMAN_PREMISE : undefined;
-  if (!waiting && premiseText) {
+  const substitutesResult = v.humanPremise === "substitutes-result"
+    && ["continue", "verify-gap", "independent-work", "completed", "wait-human", "blocked"].includes(action);
+  const clarifiesScope = v.humanPremise === "scope-unclear" && action === "verify-gap";
+  if (!waiting && (substitutesResult || clarifiesScope)) {
     if (!goal || !acceptsGoal || goal.partial || humanReplies.has(goal.id) || guidanceGoalCanceled || !evidence(v.evidence)
       || v.evidence !== latest?.id || !lastUser || !before(goal.id, v.evidence) || !before(lastUser.id, v.evidence)) return VERIFY_SCOPE;
-    if (premiseText === CLARIFY_HUMAN_PREMISE) {
+    if (clarifiesScope) {
       if (partialGoals) return VERIFY_SCOPE;
       const prior = history.findLast(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
         && branchRows[branchIndex.get(id)!]?.text === CLARIFY_HUMAN_PREMISE);
       if (prior && !branchRows.some(r => r.role === "user" && before(prior[0], r.id) && !neutralWorkContinuation(r.text))) return WAIT_FOR_ACTIVITY;
     }
     return {
-      status: "on", text: premiseText,
+      status: "on", text: clarifiesScope ? CLARIFY_HUMAN_PREMISE : VERIFY_HUMAN_PREMISE,
       guidance: { action: "verify-gap", goal: goal.id, route: v.evidence, cycle, sessionId },
     };
   }
