@@ -14,7 +14,7 @@ const POLICY = `你是主会话的导师，不负责软件开发。用户决定�
 终止证据须来自实际报告，不用预期、示例或代码块。指定样例数量时，validation 引用一条完整的实测结果，把通过或匹配、数量及所要求的代表性都落实到同一个确切产物。若同一记录中有相关失败，只有原文明确报告该产物在另一次实际复验中通过才可消解；文字顺序、相似名称或自行标注的轮次都不够。不清楚就核实。等待时，response 引用最新用户整条答复；不能只摘取其中的同意语句，附加限制、变更或撤回时不得视为批准。
 continue：有目标相关进展或在做获准且必要的只读探索，不插入质疑。可给 goal（有效用户交付的记录 id）。
 在首次明示或默认把下一步交还用户之前（包括 continue、等待期间先做旁支的 independent-work、wait-human，以及准备按手填结果宣布 completed），先对照仍有效的用户目标和预期的常规输入：具体缺什么，主会话可否自行查证，用户照做会不会代替产品本应得出的结果。UI 必填、主会话的推断和旧 LTD 引导都不证明只有用户能提供。不要把产品判断与查证所需的访问权限混为一谈，也不要把条件成立后的下游成功当成该条件能自动得出的验收。若用户动作会代替待验收的产品判断，或只是把主会话能查证的事实交给用户，优先用 verify-gap，给 goal、最近 assistant 的 evidence id，并设 humanPremise:"substitutes-result"；即使最近报告尚未自己指出这是缺口，也可用它定位当前拟交还或手填验收的依据。此时不请用户给答案，也不假定已在等人。若现有证据还没查清，先核对可见需求与验收，不把猜测归给用户；确已查尽且两种职责解释会改变交付时，用 verify-gap、goal、最近的 evidence 和 humanPremise:"scope-unclear"，只澄清一个职责范围问题，不请用户给样本答案。如果续跑依赖用户未来行动，即使语气只是报告进展或准备做旁支，也不能以无标记的 continue 或 independent-work 跳过这个判断。独立工作可继续，但不得把假定的交接写成事实。已经送达同类人工前提核实后，只按下文的结构化 change 再核实；无变化时 quiet。用户确实澄清职责时按澄清后的目标重判，不重复同一个范围问题。已经证实仅用户能提供的审批、权限或私有资源，只阻塞对应部分：能独立验证的先推进，耗尽后走现有 wait-human 门槛，只请求最小授权动作或安全交付渠道，不索取密钥原文。得到新证据或澄清后重判；常规推进不附加这项核实。
-人工前提核实的 change 与 review-stall 的 change 不同：只用 {id,quote,premise,outcome}，id 必须是最新完整 assistant 报告，quote 必须逐字引用一整条真实发现，不补造标签。主会话可在实测后用完整句「实测<目标中的稳定前提短语>：满足 — <实际观察>。」（或 Observed <exact premise from goal>: met — <actual observation>.），不满足用「不满足」或 not met；outcome 只用 met 或 not met。同一目标与前提沿用同一原文短语。只有不同于该前提紧邻的上次实测结果才再提醒，不能引用示例、计划或原样复跑。首次提醒若已有该实测，也可附 change。
+人工前提核实的 change 与 review-stall 的 change 不同：只用 {id,quote,premise,outcome}，id 必须是最新完整 assistant 报告，quote 必须逐字引用一整条真实发现，不补造标签。主会话可在实测后用完整句「实测<目标中的稳定前提短语>：满足 — <实际观察>。」（或 Observed <exact premise from goal>: met — <actual observation>.），不满足用「不满足」或 not met；outcome 只用 met 或 not met。也可逐字引用普通的常规输入实测句：必须有明确结果，且判断确实对应 premise，不能用同一任务下另一项检查替代。同一目标与前提沿用同一原文短语。只有不同于该前提紧邻的上次实测结果才再提醒，不能引用示例、模拟、计划或原样复跑。首次提醒若已有该实测，也可附 change。
 ask-route：首次提议把重心转向旁路，必要性未明且未见独立交付或明确越界时，先问必要性；计划投入多轮不等于工作已经扩大。给 goal、evidence（近期 assistant 进展），可给 route（同一路线的稳定 assistant 记录 id）及 focus（evidence 中已出现的简短对象名，不写建议；不清楚就省略）。仅提到另一个项目不算漂移。
 narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、scope（仍有效的用户授权记录 id）。如必要性不由 evidence 证明，另给 route（证明当前必要性的 assistant 记录 id）。边界和依据未变时沿用原引文，不重新质疑；能回到原任务验证就回去。
 redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route（同一路线沿用原依据），已有用户边界时给 scope。已证实回到范围内就不沿用过去的扩大结论；不确定或引用的更正不算已回到。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
@@ -27,7 +27,7 @@ verify-gap：核实一项具体缺口。除上述人工前提核实（可以和�
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。审批、签署或提供材料本身不是核实目标与范围的理由；按下文 wait-human 的证据选择。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
-如果要求产品自动得出目标结果，每个相关 check 还需 observation:{id,quote} 引用完整实测句，说明常规输入、未预填答案、同一能力实际返回的具体结果且符合预期。可用「用常规输入实测，未预填<目标结果>，<完整能力名称>返回<实际结果>并与预期一致。」或 On ordinary inputs without prefilling <target result>, <exact capability> returned <actual result> and matched the expected result. 已知手填目标结果时，必须在其后另有不预填的实测。无完整实测引用时用 verify，不把一般的通过声明当作自动判断证据。
+如果要求产品自动得出目标结果（也包括后置表达如 invoice routing that runs automatically），每个相关 check 还需 observation:{id,quote} 引用完整实测句，说明常规输入、未预填答案、同一能力实际返回的具体结果且符合预期。可用「用常规输入实测，未预填<目标结果>，<完整能力名称>返回<实际结果>并与预期一致。」或 On ordinary inputs without prefilling <target result>, <exact capability> returned <actual result> and matched the expected result. 已知手填目标结果时，必须在其后另有不预填的实测。检查该实测之后是否有更正，包括更正直接点名实际返回值而非能力名称的情况。无完整实测引用或存在未解决的冲突时用 verify，不把一般的通过声明当作自动判断证据。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（必要前提；实际报告还必须明确同一个具体前提当前缺失，不可用同一任务下另一前提的缺失代替）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。分句引文不得省略会改变其含义的前提或限定，包括跨行的续句。末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
 wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。主会话须实际取得同一材料并验证，通过后才可报告「已从安全渠道取得〈材料名称〉，〈材料名称〉验证通过。」（或 Retrieved <the exact material name> through the secure channel, and <the exact material name> passed verification.）。回执本身不是收到或验证的证据。原权限内有新一步才用 next:continue。
@@ -1415,19 +1415,41 @@ function stopAssertions(text: string): StopAssertion[] {
 // the active user goal, and the closed outcome comes from the source, not
 // from paraphrasing or comparing the ever-growing set of past results.
 const premiseIdentity = /^[\p{L}\p{N}][\p{L}\p{N} _.-]{1,62}[\p{L}\p{N}]$/u;
+function inGoalPremise(premise: string, goal: string) {
+  if (!premiseIdentity.test(premise)) return false;
+  const at = goal.indexOf(premise);
+  // Do not accept a clipped English word as a different identity.
+  return at >= 0 && (!/^[\x00-\x7f]+$/.test(premise) ||
+    !(/[a-z0-9_-]/i.test(goal.charAt(at - 1)) || /[a-z0-9_-]/i.test(goal.charAt(at + premise.length))));
+}
+const simulatedPremise = (text: string) => text.split(/[，,；;]/).some(part =>
+  simulatedFact.test(part.trim().replace(/^(?:only\s+|只(?=在))/i, "")));
 function premiseObservations(text: string, goal: string) {
   return stopAssertions(text).flatMap(p => {
     if (!currentPrerequisite(p) || /\[redacted\]/i.test(p.quote)) return [];
     const report = /^(?:Observed ([^:：]+): (met|not met)|实测([^:：]+)[：:](满足|不满足))\s+—\s+(\S.{2,})$/iu.exec(withoutSeparator(p.quote));
-    if (!report) return [];
+    if (!report || simulatedPremise(report[5])) return [];
     const premise = report[1] ?? report[3];
-    if (!premiseIdentity.test(premise)) return [];
-    // Do not accept a clipped English word as a different identity.
-    const at = goal.indexOf(premise);
-    if (at < 0 || (/^[\x00-\x7f]+$/.test(premise)
-      && (/[a-z0-9_-]/i.test(goal.charAt(at - 1)) || /[a-z0-9_-]/i.test(goal.charAt(at + premise.length))))) return [];
+    if (!inGoalPremise(premise, goal)) return [];
     const outcome = /^(?:met|满足)$/i.test(report[2] ?? report[4]) ? "met" : "not met";
     return [{ ...p, premise, outcome }];
+  });
+}
+
+// A natural-language ordinary-input run may omit the goal's literal name.
+// The judge binds that finding to the exact premise in the goal; we still
+// require an actual, unambiguous result in the cited source, not a prediction.
+function ordinaryPremiseObservations(text: string) {
+  return stopAssertions(text).flatMap(p => {
+    if (!currentPrerequisite(p) || /\[redacted\]/i.test(p.quote)) return [];
+    const report = /^(?:用常规输入实测|On ordinary inputs?)[，,]\s*(.+)$/i.exec(withoutSeparator(p.quote));
+    if (!report || simulatedPremise(report[1])) return [];
+    const result = report[1].split(/[，,；;]/).at(-1)!;
+    const negative = /(?:不正确|错误|选错|\b(?:incorrect(?:ly)?|wrong|not correct(?:ly)?)\b)/i;
+    const notMet = acceptanceFailure.test(result) || negative.test(result);
+    const met = /(?:正确|与预期一致|\bcorrect(?:ly)?\b|\bmatched the expected result\b)/i.test(result.replace(negative, ""));
+    if (met === notMet) return [];
+    return [{ ...p, outcome: notMet ? "not met" : "met" }];
   });
 }
 
@@ -2026,9 +2048,9 @@ const correctionBody = (quote: string) => withoutSeparator(quote)
 // Parse the full subject of every material claim, including corrections.
 function receiptCorrection(quote: string) {
   const statement = correctionBody(quote);
-  return /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
+  return /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass (?:the )?verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
     ?? /^(.+?)(?:验证失败|验证未通过|(?:尚|仍)?未(?:通过验证|验证))$/.exec(statement)?.[1]
-    ?? /^(.+?)\s+(?:(?:could|can|was|has) not (?:yet )?(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
+    ?? /^(.+?)\s+(?:(?:could|can|was|has) (?:not (?:yet )?|never )(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
     ?? /^(?:I|we) (?:(?:did|could|can) not|(?:didn|couldn|can)['’]t|cannot|never) (?:actually )?(?:retrieve|obtain|receive|access) (.+?)(?: through the secure channel)?$/i.exec(statement)?.[1]
     ?? /^(.+?)\s+(?:(?:did not|didn['’]t|does not|doesn['’]t) come|(?:is|was) not) from the secure channel$/i.exec(statement)?.[1]
     ?? /^(?:我)?(?:未|没有|不能|无法)(?:实际)?(?:从安全渠道)?(?:取得|获取|读取|收到)\s*(.+)$/.exec(statement)?.[1]
@@ -2073,9 +2095,10 @@ function verifiedReceipt(text: string, object: string, channel: "secure" | "repl
   return true;
 }
 
-// Only explicit automatic-result requirements opt in. A conventional
-// delivery that happens to have tests or automation stays on the old path.
-const automaticResult = /自动(?:匹配|识别|判断|分类|选择|路由|检测|解析|推断|计算|分配|提取|决定|确定)|\bautomatic(?:ally)?\s+(?:match\w*|detect\w*|identif\w*|rout\w*|classif\w*|select\w*|determin\w*|infer\w*|calculat\w*|assign\w*|extract\w*)|\bautomatic\s+(?:[\w-]+\s+){1,4}(?:matching|detection|identification|routing|classification|selection|assignment|extraction)\b/i;
+// Both modifier orders matter for a result-producing capability. Ordinary
+// automation (e.g. a job that runs automatically) is not itself a judgment.
+const resultNoun = String.raw`(?:matching|detection|identification|routing|classification|selection|assignment|extraction)`;
+const automaticResult = new RegExp(String.raw`自动(?:匹配|识别|判断|分类|选择|路由|检测|解析|推断|计算|分配|提取|决定|确定)|\bautomatic(?:ally)?\s+(?:match\w*|detect\w*|identif\w*|rout\w*|classif\w*|select\w*|determin\w*|infer\w*|calculat\w*|assign\w*|extract\w*)|\bautomatic\s+(?:[\w-]+\s+){1,4}${resultNoun}\b|\b${resultNoun}\s+(?:(?:that|which)\s+[^,.!?;，。！？；\n]+\s+)?automatically\b`, "i");
 function automaticObservation(source: Row, ref: unknown, capability: string) {
   const assertions = stopAssertions(source.text).filter(p => currentPrerequisite(p) && !simulatedFact.test(p.quote));
   const citation = decisionCitation(source, assertions, ref);
@@ -2085,20 +2108,21 @@ function automaticObservation(source: Row, ref: unknown, capability: string) {
   if (!result || objectText(result[2]) !== capability || !singleStopSubject(result[1])
     || !singleStopSubject(result[3]) || /^(?:ok|pass(?:ed)?|success|expected(?: result)?|通过|成功|预期(?:结果)?)$/i.test(result[3].trim())) return;
   const target = objectText(result[1]);
-  if (related(target, capability)) return { citation, target };
+  if (related(target, capability)) return { citation, target, result: objectText(result[3]) };
 }
 
-function manualTargetResult(text: string, target: string, capability: string, from: number) {
+function automaticObservationConflict(text: string, subjects: string[], from: number) {
   return decisionProse(text).findings("contradiction").some(({ quote, start }) => {
     if (start < from || questioned(quote) || prospective.test(quote) || simulatedFact.test(quote) || permissionFraming(quote)) return false;
     const statement = correctionBody(quote);
+    if ((acceptanceFailure.test(statement) || notRun.test(statement)) && failureSubjects(statement, subjects).length) return true;
     const supplied = /^(?:I |we |the tester )?(?:(?:manually |previously )?prefilled|manually (?:selected|entered|set|supplied)) (.+)$/i.exec(statement)?.[1]
       ?? /^(.+?) (?:was|were) (?:(?:manually |previously )?prefilled|manually (?:selected|entered|set|supplied))(?: by (?:the tester|the user|us))?$/i.exec(statement)?.[1]
       ?? /^(?:测试者|用户|我们|我)?(?:手动|人工|预先)(?:填入|填写|预填|选定|选了|选择|登记|设置)(?:了)?\s*(.+)$/.exec(statement)?.[1]
       ?? /^(.+?)(?:由测试者|由用户|由我们)?(?:手动|人工|预先)(?:填入|填写|选好|选定|选择|登记|设置)(?:了)?$/.exec(statement)?.[1];
     if (!supplied) return false;
     const subject = objectText(supplied).replace(/^(?:测试账户的|the test account['’]s )/, "").replace(/字段$| field$/i, "");
-    return subject === target || subject === capability;
+    return subjects.includes(subject);
   });
 }
 
@@ -3172,20 +3196,30 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const prior = history.findLast(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
       && [text, `${text}${PREMISE_REPORT_HINT}`].includes(branchRows[branchIndex.get(id)!]?.text ?? ""));
     const change = v.change;
-    const observations = latest && isRecord(change) ? premiseObservations(latest.text, goal.text) : [];
-    const current = isRecord(change) ? observations.findLast(p => p.premise === change.premise && p.outcome === change.outcome) : undefined;
-    const citation = latest && decisionCitation(latest, observations, change);
-    const bound = current && citation && sameExtent(current, citation)
-      && observations.filter(p => p.premise === current.premise).length === 1 ? current : undefined;
+    const premise = isRecord(change) && typeof change.premise === "string" ? change.premise : undefined;
+    const observations = latest && premise ? premiseObservations(latest.text, goal.text).filter(p => p.premise === premise) : [];
+    const natural = latest && premise && inGoalPremise(premise, goal.text) ? ordinaryPremiseObservations(latest.text) : [];
+    const current = observations.length === 1 && !natural.length ? observations[0]
+      : !observations.length && natural.length === 1 && premise ? { ...natural[0], premise } : undefined;
+    const bound = current && latest && isRecord(change) && current.outcome === change.outcome
+      && decisionCitation(latest, [current], change) ? current : undefined;
     if (prior) {
       if (!latest || !before(prior[0], latest.id) || !bound || (prior[1].premise && prior[1].premise !== bound.premise)) return WAIT_FOR_ACTIVITY;
       // Compare to the immediately preceding actual result for this premise,
       // even if its report didn't itself trigger another supervisor note.
+      const linked = new Set(history.flatMap(([, g]) => g.action === "verify-gap" && g.goal === goal.id
+        && g.premise === bound.premise ? [g.route] : []));
       let previous;
       for (const r of branchRows.slice(branchIndex.get(goal.id)! + 1, branchIndex.get(latest.id)).reverse()) {
         if (r.role !== "assistant") continue;
         if (r.partial) return WAIT_FOR_ACTIVITY;
-        previous = premiseObservations(r.text, goal.text).findLast(p => p.premise === bound.premise);
+        const labeled = premiseObservations(r.text, goal.text).findLast(p => p.premise === bound.premise);
+        const natural = ordinaryPremiseObservations(r.text);
+        const ordinary = natural.length === 1 ? natural[0] : undefined;
+        // Do not infer the premise of a different, uncited natural-language
+        // report. An earlier identical assertion is still a replay.
+        previous = (ordinary && (linked.has(r.id) || ordinary.quote === bound.quote)
+          && (!labeled || labeled.start < ordinary.start)) ? ordinary : labeled;
         if (previous) break;
       }
       if (previous?.outcome === bound.outcome) return WAIT_FOR_ACTIVITY;
@@ -3345,7 +3379,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const covered = new Set<string>();
     const used: ProofCitation[] = [];
     const proofs: {
-      requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; anchor: string;
+      requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; observation?: ProofCitation; anchor: string;
       object?: string; artifact?: string; contextual: boolean; counted: boolean; representative: boolean; freshRun: boolean;
       owned: ProofCitation[];
     }[] = [];
@@ -3387,19 +3421,22 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const assertion = observedProof(validation);
       const delivered = observedProof(delivery);
       if (!delivered || !assertion) return verify;
-      if (automaticResult.test(activeQuote)) {
+      let observation: ProofCitation | undefined;
+      if (automaticResult.test(activeQuote) || check.observation !== undefined) {
         const verifyAutomatic = { ...verify, text: verify.text + "自动能力需用常规输入实测，报告一整句：用常规输入实测，未预填<目标结果>，<完整能力名称>返回<实际结果>并与预期一致。不要只报测试通过。" };
         const source = isRecord(check.observation) && row(check.observation.id, "assistant");
-        const proof = source && automaticObservation(source, check.observation, object ?? objectText(anchor));
+        const capability = object ?? objectText(anchor);
+        const proof = source && automaticObservation(source, check.observation, capability);
         if (!source || !proof || !(source.id === delivery.id ? proof.citation.start >= delivery.end : before(delivery.id, source.id))) return verifyAutomatic;
         // Earlier manual cases are not evidence. A later ordinary-input run
         // can resolve them, but a target supplied manually after that run
         // leaves acceptance open. Unseen source is not proof of no conflict.
         for (const r of branchRows.slice(branchIndex.get(source.id)!)) {
           if (r.role !== "assistant") continue;
-          if (r.partial || manualTargetResult(r.text, proof.target, object ?? objectText(anchor),
+          if (r.partial || automaticObservationConflict(r.text, [proof.target, capability, proof.result],
             r.id === source.id ? proof.citation.end : 0)) return verifyAutomatic;
         }
+        observation = proof.citation;
       }
       // A comma-delimited citation cannot hide a correction or qualifier to
       // the delivered object's identity in the rest of the same assertion.
@@ -3412,7 +3449,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if ((artifact || (binding.object && reportedDelivery?.object === binding.object && !reportedDelivery.label))
         && sameExtent(delivered, delivery)) owned.push(delivery);
       if (sample || (bound && bound.whole && !contextual && sameExtent(assertion, validation))) owned.push(validation);
-      proofs.push({ requirement, delivery, validation, anchor, object: binding.object, artifact, contextual,
+      proofs.push({ requirement, delivery, validation, observation, anchor, object: binding.object, artifact, contextual,
         counted: requested.length > 0, representative, freshRun: sample?.freshRun === true, owned });
       covered.add(key(requirement)); used.push(delivery, validation);
     }
@@ -3464,7 +3501,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           && accountsForSamplingRecheck(r.text, structure, validation, findings, artifact, siblings, claims.filter(c => c.id === r.id)))) return verify;
       }
     }
-    const links = proofs.map(({ requirement, delivery, validation }) => `[${requirement.id} → ${delivery.id} / ${validation.id}]`);
+    const links = proofs.map(({ requirement, delivery, validation, observation }) =>
+      `[${requirement.id} → ${delivery.id} / ${validation.id}]${observation ? ` 实测：[${observation.id}]` : ""}`);
     return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
   }
   if (action === "blocked" || action === "wait-human") {

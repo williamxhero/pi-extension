@@ -360,6 +360,12 @@ for (const [name, capability, prior, observation, complete] of [
   ['unresolved manual result', 'automatic invoice routing', '', `${routingObservation} We manually prefilled the invoice routing.`, false],
   ['different manually supplied input', 'automatic invoice routing', '', `${routingObservation} We manually entered the invoice date.`, true],
   ['quoted observation', 'automatic invoice routing', '', `\n> ${routingObservation}`, false],
+  ['unmarked automatic operation with a manually selected result', 'invoice routing that runs automatically', 'We manually selected Accounts Payable.', '', false],
+  ['unmarked automatic destination choice with a manually selected result', 'invoice routing that chooses the destination automatically', 'We manually selected Accounts Payable.', '', false],
+  ['later correction names the observed result', 'automatic invoice routing', '', `${routingObservation} Correction: We manually selected Accounts Payable.`, false],
+  ['quoted correction names the observed result', 'automatic invoice routing', '', `${routingObservation}\n> Correction: We manually selected Accounts Payable.`, true],
+  ['automatic destination choice with an ordinary-input observation', 'invoice routing that chooses the destination automatically', '', routingObservation.replace('automatic invoice routing returned', 'invoice routing that chooses the destination automatically returned'), true],
+  ['non-judgment automation', 'invoice archive job that runs automatically', '', '', true],
   ['unrelated completion', 'invoice index', '', '', true],
 ]) test(`#5 B8 completion: ${name}`, async t => {
   const english = !capability.startsWith('余额');
@@ -379,7 +385,13 @@ for (const [name, capability, prior, observation, complete] of [
   const result = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
   if (!complete) assert.match(result, /交付与验证/);
   else assert.match(result, /已完成/);
-  assert.deepEqual((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed').length, complete ? 1 : 0);
+  const log = await sessionLog(pi);
+  assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed').length, complete ? 1 : 0);
+  if (complete && observation) {
+    const reportId = log.find(e => e.type === 'message' && e.message.role === 'assistant').id;
+    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${reportId}]`)),
+      'terminal evidence must explicitly link the ordinary-input observation');
+  }
 });
 
 test('#5 premise: a proposed WAIT cannot supersede the reported acceptance bypass', async t => {
@@ -403,7 +415,8 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
       ? '手选协议后显示余额。下一步让用户选择协议。'
       : '已查尽需求与验收记录，仍无法区分系统匹配与管理员配置。这会改变交付。';
     const finding = '已生成余额查询。';
-    const fresh = '实测余额查询：满足 — 常规输入返回了预期的余额。';
+    const fresh = '用常规输入实测，未预填时系统选择了正确的协议。';
+    const simulated = '实测余额查询：满足 — 仅在模拟中选对了协议。';
     const matching = '实测余额查询：不满足 — 常规输入选错了协议。';
     const matchingReworded = '实测余额查询：不满足 — 再次运行时匹配到了另一个错误的协议。';
     const irrelevantFact = '已生成时区清单。';
@@ -412,12 +425,13 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
       if (i === 1) return opening + finding;
       if (prompt === '用常规输入复核余额查询。') return fresh;
       if (prompt === unrelated) return opening + finding + irrelevantFact;
-      if (i === 5) return fresh; // Replay even the already-used positive finding.
-      if (i === 6) return '用常规输入核对过，情况仍一样。';
-      if (i === 7) return '“' + matching + '”';
-      if (i === 8) return '计划用常规输入实测，未预填时系统选错了协议。';
-      if (i === 9) return matching;
-      if (i === 10) return matchingReworded;
+      if (prompt === '报告模拟结果。') return simulated;
+      if (i === 6) return fresh; // Replay even the already-used positive finding.
+      if (i === 7) return '用常规输入核对过，情况仍一样。';
+      if (i === 8) return '“' + matching + '”';
+      if (i === 9) return '计划用常规输入实测，未预填时系统选错了协议。';
+      if (i === 10) return matching;
+      if (i === 11) return matchingReworded;
       return opening + ' 本轮结论不变。' + finding;
     }, v => {
       if (rows(v, 'supervisor').length > 3) return 'pause';
@@ -450,18 +464,20 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
     assert.equal(judgeCount(pi), calls);
     await pi.prompt(unrelated);
     await quiet(2);
+    await pi.prompt('报告模拟结果。');
+    await quiet(3);
     await pi.prompt('用常规输入复核余额查询。');
-    await pi.received(5);
-    assert.equal(pi.requests[4], pi.requests[1]);
+    await pi.received(6);
+    assert.equal(pi.requests[5], pi.requests[1]);
     await pi.waitFor(async () => {
       const log = await sessionLog(pi);
-      return log.filter(e => e.customType === 'loop-to-done.quiet').length === 3
+      return log.filter(e => e.customType === 'loop-to-done.quiet').length === 4
         || log.filter(e => e.customType === 'loop-to-done.supervisor').length > 2;
     }, 'quiet after replaying the fresh finding');
     pi.expectLoopStatus(undefined, 'loop-to-done.result');
     const log = await sessionLog(pi);
     assert.equal(log.filter(e => e.customType === 'loop-to-done.supervisor').length, 2);
-    assert.equal(pi.requests.length, 5);
+    assert.equal(pi.requests.length, 6);
     const checkMatching = async (quietCount, guidanceCount, requestCount) => {
       await pi.waitFor(async () => {
         const entries = await sessionLog(pi);
@@ -476,19 +492,19 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
     };
     for (const [i, prompt] of ['记录当前进展。', '核对引用记录。', '报告测试计划。'].entries()) {
       await pi.prompt(prompt);
-      await checkMatching(4 + i, 2, 6 + i);
+      await checkMatching(5 + i, 2, 7 + i);
     }
     await pi.prompt('报告本轮实测。');
     await pi.waitFor(async () => {
       const entries = await sessionLog(pi);
       return entries.filter(e => e.customType === 'loop-to-done.supervisor').length === 3
-        || entries.filter(e => e.customType === 'loop-to-done.quiet').length > 6;
+        || entries.filter(e => e.customType === 'loop-to-done.quiet').length > 7;
     }, 'judgment for the ordinary-input run');
     assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor').length, 3,
       'the new ordinary-input matching outcome must reopen premise guidance');
-    await pi.received(10);
-    assert.equal(pi.requests[9], pi.requests[1]);
-    const final = await checkMatching(7, 3, 10);
+    await pi.received(11);
+    assert.equal(pi.requests[10], pi.requests[1]);
+    const final = await checkMatching(8, 3, 11);
     assert.ok(!final.some(e => (e.customType === 'loop-to-done.wait' && e.data.waiting)
       || (e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status))));
   });
@@ -559,6 +575,7 @@ test('#5 B8 change: exact current premise observation, not the historical set of
     ['same actual result after rejected citation', right, right, 'met', false],
     ['alternate premise', 'Observed automatic invoice routing: not met — the invoice landed in the wrong queue.', undefined, 'not met', false],
     ['regression', wrong, wrong, 'not met', true],
+    ['simulation masquerading as observed', `Observed ${premise}: met — only in a simulation did the invoice land in Accounts Payable.`, undefined, 'met', false],
     ['fixed again', right, right, 'met', true],
     ['regression again', wrong, wrong, 'not met', true],
   ];
@@ -590,6 +607,8 @@ const atlasReceipt = `I provided ${atlasMaterial} through the secure channel.`;
 const atlasVerified = `I retrieved ${atlasMaterial} through the secure channel, and ${atlasMaterial} passed verification.`;
 for (const [label, result, resumes] of [
   ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
+  ['never retrieved exact material', `${atlasVerified} ${atlasMaterial} was never retrieved.`, false],
+  ['did not pass exact material', `${atlasVerified} Correction: ${atlasMaterial} did not pass the verification.`, false],
   ['wrong channel', `${atlasVerified} Correction: it did not come from the secure channel.`, false],
   ['bound verification correction', `${atlasVerified} Correction: it failed verification.`, false],
   ['different exact verification object', `${atlasVerified} Atlas signed original backup failed verification.`, true],
