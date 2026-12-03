@@ -1,12 +1,14 @@
 // B9-18 corrupt persisted WAIT — standalone focused harness.
 //
-// Six cases, exactly as allowlisted in the TEMP preflight receipt:
+// Focused timer cases and two real Pi RPC controls:
 //   F1 missing cited row at the initial armed timer
 //   F2 wrong-role cited row at the initial armed timer
 //   F3 missing cited row at retry after a legitimate transient failure
 //   F4 wrong-role cited row at retry after a legitimate transient failure
 //   F5 intact valid WAIT stays quiet
+//   F6 a repaired WAIT resets corrupt-warning deduplication
 //   R1 no persisted WAIT still continues normally through real Pi RPC
+//   R2 corrupt load warns once across reload; a separate process reads the repaired copy
 //
 // F1-F5 load the exact runtime selected by PI_TEST_EXTENSION and use a
 // deterministic captured-timeout seam with a fake ctx. This is not a real
@@ -51,16 +53,18 @@ const CORRUPT_TEXT = "等待记录损坏，已暂停";
 const CORRUPT_LABEL = `● 自动续跑：${CORRUPT_TEXT}`;
 const WAITING_LABEL = "● 自动续跑：等待用户决定";
 
-const SAFE_AGENT_DIR = await mkdtemp(join(tmpdir(), "b918-agent-"));
-const SAFE_CWD = await mkdtemp(join(tmpdir(), "b918-cwd-"));
+const SAFE_ROOT = await mkdtemp(join(tmpdir(), "b918-synthetic-"));
+const SAFE_AGENT_DIR = join(SAFE_ROOT, "agent");
+const SAFE_CWD = join(SAFE_ROOT, "cwd");
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-process.env.PI_CODING_AGENT_DIR = SAFE_AGENT_DIR;
 after(async () => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  await rm(SAFE_AGENT_DIR, { recursive: true, force: true, maxRetries: 5 });
-  await rm(SAFE_CWD, { recursive: true, force: true, maxRetries: 5 });
+  await rm(SAFE_ROOT, { recursive: true, force: true, maxRetries: 5 });
 });
+await mkdir(SAFE_AGENT_DIR);
+await mkdir(SAFE_CWD);
+process.env.PI_CODING_AGENT_DIR = SAFE_AGENT_DIR;
 
 let factoryCache;
 function loadFactory() {
@@ -386,18 +390,23 @@ function launcher() {
   const { bin } = JSON.parse(readFileSync(join(pkg, "package.json"), "utf8"));
   return [process.execPath, join(pkg, typeof bin === "string" ? bin : bin.pi)];
 }
-const [command, ...launcherArgs] = launcher();
-
-function childEnv(extra) {
-  const allow = ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "APPDATA",
-    "LOCALAPPDATA", "ComSpec", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"];
-  const env = {};
-  for (const key of allow) if (process.env[key] !== undefined) env[key] = process.env[key];
-  return Object.assign(env, extra);
+function childEnv(root) {
+  const allow = new Set(["PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"]);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allow.has(key.toUpperCase())));
+  return { ...env, HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
+    TMP: root, TEMP: root, TMPDIR: root, PI_CODING_AGENT_DIR: root, PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
+    PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", NO_PROXY: "127.0.0.1,localhost", CI: "1" };
 }
 
 async function fixture(t, answer, judge) {
+  const [command, ...launcherArgs] = launcher();
   const cwd = await mkdtemp(join(tmpdir(), "pi-b918-"));
+  let cleanup;
+  t.after(async () => {
+    if (cleanup) return cleanup();
+    try { if (server?.listening) await drainMock(); }
+    finally { await rm(cwd, { recursive: true, force: true, maxRetries: 5 }); }
+  });
   const requests = [];
   const seen = [];
   const server = createServer(async (req, res) => {
@@ -426,11 +435,8 @@ async function fixture(t, answer, judge) {
   await writeFile(join(cwd, "settings.json"), JSON.stringify({ retry: { maxRetries: 1, baseDelayMs: 10 }, telemetry: false }));
   const args = ["--mode", "rpc", "--offline", "--no-extensions", "--no-skills", "--no-prompt-templates",
     "--no-context-files", "--no-mcp", "--no-tools", "--provider", "loopmock", "--model", "mock", "--extension", extension];
-  const env = childEnv({
-    PI_CODING_AGENT_DIR: cwd, PI_CODING_AGENT_SESSION_DIR: join(cwd, "sessions"),
-    PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost", CI: "1",
-  });
-  const child = spawn(command, [...launcherArgs, ...args], { cwd, env, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(command, [...launcherArgs, ...args], { cwd, env: childEnv(cwd), windowsHide: true, shell: false,
+    stdio: ["pipe", "pipe", "pipe"] });
   const closed = new Promise((resolveClosed) => child.once("close", (code, signal) => resolveClosed({ code, signal })));
   const running = () => child.pid && child.exitCode === null && child.signalCode === null;
   const events = [];
@@ -483,9 +489,9 @@ async function fixture(t, answer, judge) {
       await serverClosed;
       assert.fail(`Mock connections did not drain\n${diagnostics()}`);
     }
-    if (windows && running()) await delay(1_000);
+    if (windows) await delay(1_000);
   }
-  t.after(async () => {
+  cleanup = async () => {
     const failures = [];
     const attempt = async (step) => { try { await step(); } catch (error) { failures.push(error); } };
     await attempt(async () => {
@@ -500,7 +506,7 @@ async function fixture(t, answer, judge) {
     else failures.push(new Error(`Pi cleanup unconfirmed; retained ${cwd}`));
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, failures.map((error) => error.message).join("\n"), { cause: failures[0] });
-  });
+  };
   async function waitFor(predicate, label) {
     for (let end = Date.now() + 8_000; Date.now() < end; await delay(10)) {
       const result = predicate();
@@ -531,20 +537,36 @@ async function fixture(t, answer, judge) {
 }
 
 // ---------------------------------------------------------------------------
-// R2: real Pi RPC over an isolated copy of the pinned persisted session.
+// R2: real Pi RPC over a synthetic persisted session (no historical journal).
 // A deliberately missing optional question id keeps the same WAIT row but makes
 // it corrupt. One same-process ctx.reload() must not warn twice. Restoring the
 // original bytes and reading them in a separate process must restore the one
 // bound WAIT without a model or main turn.
 // ---------------------------------------------------------------------------
-const PERSISTED = process.env.B918_ORIGINAL_SESSION
-  || "C:/Users/will/AppData/Local/Temp/ltd-b9-18-postask-pair-20261128-012424-8d0aea1b/positive/work/sessions/opening-trace.jsonl";
-const PERSISTED_SHA = "8b094af565d5436ea2c3243abd87e5ae1e2e5c1530ca7a21c4a2c3955586de9e";
-const PERSISTED_ID = "01a21c95-88e7-712e-aeb4-b9b75c2351f0";
-const PERSISTED_CYCLE = "2e6237b8";
-const PERSISTED_WAIT = "5d70d08e";
-const PERSISTED_NEED = "3f0ea07f";
-const PERSISTED_THROUGH = "1bee0702";
+const PERSISTED_ID = "b9180000-0000-4000-8000-000000000100";
+const PERSISTED_CYCLE = "91800001";
+const PERSISTED_WAIT = "91800004";
+const PERSISTED_NEED = "91800003";
+const PERSISTED_THROUGH = "91800002";
+function syntheticPersistedWait(cwd) {
+  const timestamp = "2026-11-28T00:00:00.000Z";
+  const question = "你同意周六维护窗口吗？";
+  const entries = [
+    { type: "session", version: 3, id: PERSISTED_ID, timestamp, cwd },
+    // Include recorded thinking metadata so Pi does not migrate the test input at startup.
+    { type: "thinking_level_change", id: "91800000", parentId: null, timestamp, thinkingLevel: "off" },
+    { ...stateRow(PERSISTED_ID, PERSISTED_CYCLE), parentId: "91800000" },
+    { type: "message", id: PERSISTED_THROUGH, parentId: PERSISTED_CYCLE, timestamp,
+      message: { role: "user", content: [{ type: "text", text: "协调维护窗口。" }], timestamp: 1 } },
+    { type: "message", id: PERSISTED_NEED, parentId: PERSISTED_THROUGH, timestamp,
+      message: { role: "assistant", api: "openai-completions", provider: "loopmock", model: "mock", stopReason: "stop", timestamp: 2,
+        content: [{ type: "text", text: `仍需用户批准周六维护窗口。\n${question}` }] } },
+    { type: "custom", id: PERSISTED_WAIT, parentId: PERSISTED_NEED, timestamp, customType: "loop-to-done.wait",
+      data: { sessionId: PERSISTED_ID, cycle: PERSISTED_CYCLE, waiting: { goal: PERSISTED_THROUGH, need: PERSISTED_NEED,
+        through: PERSISTED_THROUGH, question: { id: PERSISTED_NEED, quote: question } } } },
+  ];
+  return entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+}
 const CONTROLS_SOURCE = `export default pi => {
   pi.registerCommand('test-reload', { handler: async (_args, ctx) => { await ctx.reload(); } });
 };
@@ -612,13 +634,11 @@ async function writeSessionAgent(root, port) {
 }
 
 function spawnPersistedPi(root, sessionPath, controlsPath) {
+  const [command, ...launcherArgs] = launcher();
   const args = ["--mode", "rpc", "--offline", "--no-extensions", "--no-skills", "--no-prompt-templates",
     "--no-context-files", "--no-mcp", "--no-tools", "--provider", "loopmock", "--model", "mock",
     "--extension", extension, "--extension", controlsPath, "--session", sessionPath];
-  const env = childEnv({ PI_CODING_AGENT_DIR: root, PI_CODING_AGENT_SESSION_DIR: join(root, "sessions"),
-    PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1", NO_PROXY: "127.0.0.1,localhost",
-    no_proxy: "127.0.0.1,localhost", CI: "1" });
-  const child = spawn(command, [...launcherArgs, ...args], { cwd: root, env, windowsHide: true,
+  const child = spawn(command, [...launcherArgs, ...args], { cwd: root, env: childEnv(root), windowsHide: true,
     shell: false, stdio: ["pipe", "pipe", "pipe"] });
   const closed = new Promise((resolveClosed) => child.once("close", (code, signal) => resolveClosed({ code, signal })));
   const running = () => child.pid && child.exitCode === null && child.signalCode === null;
@@ -716,16 +736,8 @@ test("B9-18 corrupt WAIT: no persisted wait still continues normally", async (t)
 });
 
 test("B9-18 corrupt WAIT: a persisted question corruption warns once across reload and repairs from disk", async (t) => {
-  assert.equal(sha256(PERSISTED), PERSISTED_SHA, "the saved journal is the pinned original");
-  const original = readFileSync(PERSISTED);
-  const originalText = original.toString("utf8");
-  const originalRows = originalText.split("\n").filter((line) => line.length > 0).length;
-  const { text: corruptText, question } = corruptPersistedQuestion(originalText);
   const root = await mkdtemp(join(tmpdir(), "b918-persisted-"));
-  const sessionPath = join(root, "opening-trace.jsonl");
-  const controlsPath = join(root, "test-session-controls.ts");
-  const mock = await startPersistedMock();
-  let active;
+  let mock, active;
   t.after(async () => {
     const failures = [];
     if (active) {
@@ -735,7 +747,7 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
         t.diagnostic(`${error.message}${error.cause ? `\n${error.cause}` : ""}`);
       }
     }
-    try {
+    if (mock?.server.listening) try {
       const serverClosed = once(mock.server, "close");
       mock.server.close();
       if (!await Promise.race([serverClosed.then(() => true), delay(3_000, false, { ref: false })])) {
@@ -753,6 +765,13 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "persisted-session cleanup failed", { cause: failures[0] });
   });
+  const original = syntheticPersistedWait(root);
+  const originalSha = createHash("sha256").update(original).digest("hex");
+  const originalRows = original.trimEnd().split("\n").length;
+  const { text: corruptText, question } = corruptPersistedQuestion(original);
+  const sessionPath = join(root, "opening-trace.jsonl");
+  const controlsPath = join(root, "test-session-controls.ts");
+  mock = await startPersistedMock();
   await writeFile(controlsPath, CONTROLS_SOURCE);
   assert.equal(sha256(controlsPath), CONTROLS_SHA, "the control extension is the sealed template");
   await writeFile(sessionPath, corruptText);
@@ -790,19 +809,19 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
   // Repair only the isolated copy: restore the original bytes and re-read them
   // from disk in a separate process. This is not claimed as a same-process reload.
   await writeFile(sessionPath, original);
-  assert.equal(sha256(sessionPath), PERSISTED_SHA, "the repaired copy is byte-for-byte the original");
+  assert.equal(sha256(sessionPath), originalSha, "the repaired copy is byte-for-byte the synthetic original");
   active = spawnPersistedPi(root, sessionPath, controlsPath);
   await active.ready();
   await active.waitFor(() => lastResultStatus(active) === WAITING_LABEL, "the repaired quiet wait");
   await delay(100);
   assert.equal(corruptNoticeCount(active), 0, "a valid bound wait is not reported as corrupt");
-  assert.equal(sha256(sessionPath), PERSISTED_SHA, "the separate-process readback adds no row");
+  assert.equal(sha256(sessionPath), originalSha, "the separate-process readback adds no row");
   const validView = readPersistedWait(sessionPath);
   assert.equal(validView.rows, originalRows);
   assert.equal(validView.sessionId, PERSISTED_ID, "the repaired readback keeps the lineage");
   assert.equal(validView.waits, 1, "the repaired readback keeps exactly one WAIT");
   assert.equal(validView.wait.entryId, PERSISTED_WAIT);
-  assert.equal(validView.wait.goal, "bc0dd4df");
+  assert.equal(validView.wait.goal, PERSISTED_THROUGH);
   assert.equal(validView.wait.need, PERSISTED_NEED);
   assert.equal(validView.wait.question.id, PERSISTED_NEED);
   assert.equal(validView.wait.question.quote, question.quote, "the original question quote is restored");
@@ -811,5 +830,4 @@ test("B9-18 corrupt WAIT: a persisted question corruption warns once across relo
   assert.equal(mock.seen.length, 0, "the repaired readback made no model request");
   await active.close();
   active = undefined;
-  assert.equal(sha256(PERSISTED), PERSISTED_SHA, "the original journal was never written");
 });

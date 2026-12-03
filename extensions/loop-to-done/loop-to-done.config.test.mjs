@@ -131,6 +131,12 @@ test("a retry cap below the first wait is raised to it, so the backoff never shr
   assert.equal(config.maxRetryMs, 120000);
 });
 
+test("the built-in policy distinguishes complete human-only evidence from a verification gap", () => {
+  const text = policy(DEFAULTS);
+  assert.match(text, /四项证据齐全且能引用[^。]*只差用户本人[^。]*选 wait-human[^。]*不选 verify/);
+  assert.match(text, /证据缺失、冲突或解除者不明时核实，不询问用户、不报终态/);
+});
+
 test("policyAppend is appended to the built-in policy and never replaces it", async (t) => {
   const { agentDir, cwd } = await sandbox(t);
   const base = policy(loadConfig({ agentDir, cwd }));
