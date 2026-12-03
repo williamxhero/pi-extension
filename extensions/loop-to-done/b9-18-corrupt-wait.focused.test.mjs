@@ -182,7 +182,7 @@ function makeHarness(branch, options = {}) {
 }
 
 function continueResult() {
-  return { content: [{ type: "text", text: JSON.stringify({ action: "continue", goal: "u1" }) }], stopReason: "stop" };
+  return { content: [{ type: "text", text: JSON.stringify({ action: "continue", goal: "u1", evidence: "a1", humanPremise: "progress", cover: ["u1", "a1"] }) }], stopReason: "stop" };
 }
 
 function assertNoGenericWaiting(harness) {
@@ -722,7 +722,8 @@ test("B9-18 corrupt WAIT: no persisted wait still continues normally", async (t)
     const row = view.rows.filter((entry) => entry.role === "user").at(-1);
     if (!continued && row && !Object.hasOwn(view, "waiting")) {
       continued = true;
-      return JSON.stringify({ action: "continue", goal: row.id });
+      const cover = view.rows.filter(r => r.role === "user" || r.role === "assistant").map(r => r.id);
+      return JSON.stringify({ action: "continue", goal: row.id, evidence: cover.at(-1), humanPremise: "progress", cover });
     }
     return "pause";
   });
