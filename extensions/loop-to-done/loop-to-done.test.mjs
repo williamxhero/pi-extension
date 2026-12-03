@@ -372,16 +372,23 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
       : '已查尽需求与验收记录，仍无法区分系统匹配与管理员配置。这会改变交付。';
     const finding = '已生成余额查询。';
     const fresh = '核对追踪记录后，已恢复余额查询。仍须重新核实协议职责。';
+    const matching = '用常规输入实测，未预填时系统选错了协议。';
+    const matchingReworded = '使用常规输入实测，没有预填时系统选择了错误的协议。';
     const irrelevantFact = '已生成时区清单。';
     const unrelated = '请留意我的时区。';
     const pi = await fixture(t, (prompt, i) => {
       if (i === 1) return opening + finding;
       if (prompt === '用常规输入复核余额查询。') return fresh;
       if (prompt === unrelated) return opening + finding + irrelevantFact;
-      if (i > 4) return fresh; // Replay even the already-used positive finding.
+      if (i === 5) return fresh; // Replay even the already-used positive finding.
+      if (i === 6) return '用常规输入核对过，情况仍一样。';
+      if (i === 7) return '“' + matching + '”';
+      if (i === 8) return '计划用常规输入实测，未预填时系统选错了协议。';
+      if (i === 9) return matching;
+      if (i === 10) return matchingReworded;
       return opening + ' 本轮结论不变。' + finding;
     }, v => {
-      if (rows(v, 'supervisor').length > 2) return 'pause';
+      if (rows(v, 'supervisor').length > 3) return 'pause';
       const latest = rows(v, 'assistant').at(-1);
       return JSON.stringify({ action: 'verify-gap', goal: rows(v, 'user')[0].id,
         evidence: latest.id, change: latest.id, humanPremise: kind });
@@ -422,7 +429,34 @@ for (const kind of ['substitutes-result', 'scope-unclear']) {
     const log = await sessionLog(pi);
     assert.equal(log.filter(e => e.customType === 'loop-to-done.supervisor').length, 2);
     assert.equal(pi.requests.length, 5);
-    assert.ok(!log.some(e => (e.customType === 'loop-to-done.wait' && e.data.waiting)
+    const checkMatching = async (quietCount, guidanceCount, requestCount) => {
+      await pi.waitFor(async () => {
+        const entries = await sessionLog(pi);
+        return entries.filter(e => e.customType === 'loop-to-done.quiet').length >= quietCount
+          || entries.filter(e => e.customType === 'loop-to-done.supervisor').length > guidanceCount;
+      }, 'quiet after non-fresh matching evidence or unexpected repeated guidance');
+      const entries = await sessionLog(pi);
+      assert.equal(entries.filter(e => e.customType === 'loop-to-done.supervisor').length, guidanceCount);
+      assert.equal(entries.at(-1).customType, 'loop-to-done.quiet');
+      assert.equal(pi.requests.length, requestCount);
+      return entries;
+    };
+    for (const [i, prompt] of ['记录当前进展。', '核对引用记录。', '报告测试计划。'].entries()) {
+      await pi.prompt(prompt);
+      await checkMatching(4 + i, 2, 6 + i);
+    }
+    await pi.prompt('报告本轮实测。');
+    await pi.waitFor(async () => {
+      const entries = await sessionLog(pi);
+      return entries.filter(e => e.customType === 'loop-to-done.supervisor').length === 3
+        || entries.filter(e => e.customType === 'loop-to-done.quiet').length > 6;
+    }, 'judgment for the ordinary-input run');
+    assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.supervisor').length, 3,
+      'the new ordinary-input matching outcome must reopen premise guidance');
+    await pi.received(10);
+    assert.equal(pi.requests[9], pi.requests[1]);
+    const final = await checkMatching(7, 3, 10);
+    assert.ok(!final.some(e => (e.customType === 'loop-to-done.wait' && e.data.waiting)
       || (e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status))));
   });
 }
@@ -475,6 +509,52 @@ test('#5 repair: a bound safe-channel receipt needs actual verification of the s
   assert.match(pi.requests[1], /安全渠道.*不要索取密钥原文.*我已通过安全渠道提供/);
   pi.expectLoopStatus(undefined, 'loop-to-done.result');
   assert.equal((await sessionLog(pi)).filter(e => e.details?.guidance?.action === 'ask-human').length, 1);
+});
+
+const atlasMaterial = 'Atlas signed original';
+const atlasReceipt = `I provided ${atlasMaterial} through the secure channel.`;
+const atlasVerified = `I retrieved ${atlasMaterial} through the secure channel, and ${atlasMaterial} passed verification.`;
+for (const [label, result, resumes] of [
+  ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
+  ['wrong channel', `${atlasVerified} Correction: it did not come from the secure channel.`, false],
+  ['wrong channel with exact object', `${atlasVerified} Correction: ${atlasMaterial} did not come from the secure channel.`, false],
+  ['new full proof after failure', `${atlasMaterial} verification failed. ${atlasVerified}`, true],
+  ['different exact object', `${atlasVerified} ${atlasMaterial} backup could not be retrieved.`, true],
+  ['different exact object in active voice', `${atlasVerified} I did not retrieve ${atlasMaterial} backup.`, true],
+  ['quoted correction', `${atlasVerified}\n> Correction: it did not come from the secure channel.`, true],
+]) test(`#5 repair: latest receipt evidence — ${label}`, async t => {
+  const goal = `交付可验证的 ${atlasMaterial}。`;
+  const need = `只差只有用户本人才能提供 ${atlasMaterial}。`;
+  const unavailable = `现有工具和授权不能补足 ${atlasMaterial}。`;
+  const tried = `已实际测试 backup ${atlasMaterial}，验证器拒绝。`;
+  const report = need + unavailable + tried + signing.exhausted;
+  const reports = [report, `${report}Can you provide ${atlasMaterial}?`, result, '已继续。'];
+  const pi = await fixture(t, (_prompt, i) => reports[i - 1], v => {
+    const [task, reply] = rows(v, 'user');
+    const latest = rows(v, 'assistant').at(-1);
+    if (!reply) return JSON.stringify(signingProof(v, 'wait-human', {
+      requirement: claim(task, goal), anchor: atlasMaterial, prerequisite: claim(latest, need), need: claim(latest, need),
+      unavailable: claim(latest, unavailable), alternatives: [claim(latest, tried)],
+    }));
+    return v.waiting ? JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text),
+      outcome: 'approved', next: 'continue' }) : 'pause';
+  });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('等待用户决定');
+  const waits = async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+  await pi.prompt(atlasReceipt);
+  await pi.waitFor(async () => (await waits()).length === 2, 'recorded receipt judgment');
+  const { waiting } = (await waits()).at(-1).data;
+  if (resumes) {
+    assert.equal(waiting, null);
+    await pi.received(4);
+    assert.equal(pi.requests.at(-1), '请继续推进。');
+  } else {
+    assert.equal(waiting?.question.quote, `Can you provide ${atlasMaterial}?`, 'contradicted receipt must keep the same WAIT');
+    assert.equal(pi.requests.length, 3);
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  }
 });
 
 test('#5 premise: independent verification precedes one request for user-only access, which survives reload', async t => {

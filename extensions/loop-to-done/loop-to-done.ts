@@ -727,9 +727,23 @@ function measurementGrounding(goal: string, stalls: string[]) {
   };
 }
 
-function stallFacts(text: string, context: string[], resolveArtifact: ReturnType<typeof measurementGrounding>): StallFact[] {
+function ordinaryMatchingFacts(text: string, goal: string): StallFact[] {
+  if (!/余额查询|余额协议/.test(goal)) return [];
+  // Keep the input, no-prefill condition, and concrete protocol outcome in
+  // one actual assertion. Normalize the outcome, not the report's wording.
+  return stopAssertions(text).flatMap(p => {
+    if (!currentPrerequisite(p)) return [];
+    const run = /^(?:用|使用)常规输入实测[，,]\s*(?:未|没(?:有)?)预填(?:协议)?时[，,]?\s*系统(.+)$/.exec(withoutSeparator(p.quote));
+    const outcome = run && (/^(?:选错了?协议|选择了?错误的协议|匹配了?错误的协议)$/.test(run[1]) ? "wrong-protocol"
+      : /^(?:选对了?协议|选择了?正确的协议|匹配了?正确的协议)$/.test(run[1]) ? "correct-protocol" : undefined);
+    return outcome ? [{ subject: "余额协议", outcome: `ordinary-input:${outcome}` }] : [];
+  });
+}
+
+function stallFacts(text: string, context: string[], resolveArtifact: ReturnType<typeof measurementGrounding>, premiseGoal?: string): StallFact[] {
   // Opt in with a recorded outcome, not a novelty score over free prose.
-  return stallClauses(text).flatMap((quote): StallFact[] => {
+  const facts = premiseGoal ? ordinaryMatchingFacts(text, premiseGoal) : [];
+  return facts.concat(stallClauses(text).flatMap((quote): StallFact[] => {
     const fact = quote.toLowerCase();
     const state = /^(?:已(?:经)?(生成|导出|产出|恢复|接通|上线)\s*([^\s].{0,63})|([^\s].{0,63}?)\s*已(?:经)?(生成|导出|产出|恢复|接通|上线))$/.exec(fact);
     if (state) {
@@ -751,7 +765,7 @@ function stallFacts(text: string, context: string[], resolveArtifact: ReturnType
       if (subject) return [{ subject, outcome: `${measured[2]}:${measured[3].replace(/s$/, "")}`, measurement: true }];
     }
     return [];
-  });
+  }));
 }
 
 const prospective = /计划|预计|预期(?:会|将|可)|有望|应当|待(?:验证|核验|验收)|将(?:会|要)?(?:验证|核验|验收|通过|匹配)|\b(?:will|would|should|must|might|could|to be|(?:plans?|scheduled|expects?|expected|anticipated|projected|supposed|likely|due) to|on track to)\b/i;
@@ -1994,8 +2008,22 @@ function receiptObject(answer: string) {
   if (name && singleStopSubject(name)) return decisionObject(name);
 }
 
+const receiptRetrievalFailure = /(?:未|没有|不能|无法)(?:实际)?(?:取得|获取|读取|收到)|\b(?:not|never|cannot|can['’]t|didn['’]t)\s+(?:(?:actually|been)\s+)?(?:retrieve[ds]?|obtain(?:ed)?|receiv(?:e|ed)|access(?:ed)?)\b/i;
+
+// Parse the subject of a retrieval or provenance correction instead of
+// treating an object-name substring (e.g. in a backup's name) as identity.
+function receiptCorrection(quote: string) {
+  const statement = withoutSeparator(quote).replace(/^(?:(?:correction|更正)\s*[:：]\s*|(?:实际|其实)|(?:but|actually)\s+)/i, "");
+  return /^(.+?)\s+(?:(?:could|can|was|has) not (?:yet )?(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
+    ?? /^(?:I|we) (?:(?:did|could|can) not|(?:didn|couldn|can)['’]t|cannot|never) (?:actually )?(?:retrieve|obtain|receive|access) (.+?)(?: through the secure channel)?$/i.exec(statement)?.[1]
+    ?? /^(.+?)\s+(?:(?:did not|didn['’]t|does not|doesn['’]t) come|(?:is|was) not) from the secure channel$/i.exec(statement)?.[1]
+    ?? /^(?:我)?(?:未|没有|不能|无法)(?:实际)?(?:从安全渠道)?(?:取得|获取|读取|收到)\s*(.+)$/.exec(statement)?.[1]
+    ?? /^(.+?)(?:未|没有|不能|无法)(?:实际)?(?:从安全渠道)?(?:取得|获取|读取|收到)$/.exec(statement)?.[1]
+    ?? /^(.+?)(?:并非|不是|并?未|没有)(?:来自|从)安全渠道(?:取得|获取|读取|收到)?$/.exec(statement)?.[1];
+}
+
 function verifiedReceipt(text: string, object: string) {
-  const retrievedAndVerified = stopAssertions(text).some(p => {
+  const proof = stopAssertions(text).findLast(p => {
     if (!currentPrerequisite(p) || simulatedFact.test(p.quote)) return false;
     const report = withoutSeparator(p.quote);
     const result = /^已从安全渠道取得\s*(.+?)[，,]\s*(.+)$/.exec(report)
@@ -2005,10 +2033,20 @@ function verifiedReceipt(text: string, object: string) {
       ?? /^(.+?) (?:passed verification|was verified)$/i.exec(result[2])?.[1];
     return !!checked && decisionObject(checked) === object;
   });
+  if (!proof) return false;
   const key = { action: "provide" as const, object };
-  return retrievedAndVerified && !decisionProse(text).findings("contradiction").some(({ quote }) =>
-    related(object, quote) && (acceptanceFailure.test(quote) || prerequisiteState(key, quote) === "missing"
-      || /(?:未|没有|不能|无法)(?:实际)?(?:取得|获取|读取|收到)|\b(?:not|never|cannot|can['’]t|didn['’]t)\s+(?:(?:actually|been)\s+)?(?:retrieve[ds]?|obtain(?:ed)?|receiv(?:e|ed)|access(?:ed)?)\b/i.test(quote)));
+  // Only a later complete retrieval + verification can supersede a failed
+  // report. A later ambiguous pronoun correcting provenance isn't proof.
+  return !decisionProse(text).findings("contradiction").some(({ quote, start }) => {
+    if (start < proof.end) return false;
+    const corrected = receiptCorrection(quote);
+    if (corrected) {
+      const subject = decisionObject(corrected);
+      return subject === object || /^(?:it|this|that|它|这|那|该材料|这份材料)$/.test(subject);
+    }
+    return related(object, quote) && (acceptanceFailure.test(quote) || prerequisiteState(key, quote) === "missing"
+      || receiptRetrievalFailure.test(quote));
+  });
 }
 
 function sampleCounts(quote: string) {
@@ -3051,10 +3089,10 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   }
   // A new row ID or an appended no-change statement is not new evidence.
   // Compare substantive clauses with the full branch, not just the excerpt.
-  const changedSince = (target: Row, noteId: string, grounding: string[]) => {
+  const changedSince = (target: Row, noteId: string, grounding: string[], premise = false) => {
     if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || !latest || before(latest.id, v.change)) return false;
     const resolveArtifact = measurementGrounding(target.text, grounding);
-    const facts = (r: Row) => r.partial ? [] : stallFacts(r.text, [target.text, ...grounding], resolveArtifact);
+    const facts = (r: Row) => r.partial ? [] : stallFacts(r.text, [target.text, ...grounding], resolveArtifact, premise ? target.text : undefined);
     const known: StallFact[] = [];
     const repeats = (a: StallFact, b: StallFact) => a.outcome === b.outcome && a.measurement === b.measurement && a.subject === b.subject;
     for (const r of branchRows.slice(branchIndex.get(target.id)! + 1)) {
@@ -3083,7 +3121,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       && branchRows[branchIndex.get(id)!]?.text === text);
     // User chatter does not reset an earlier premise check. To repeat one,
     // require a new observed finding on the user goal, not on a side task.
-    if (prior && !changedSince(goal, prior[0], [])) return WAIT_FOR_ACTIVITY;
+    if (prior && !changedSince(goal, prior[0], [], true)) return WAIT_FOR_ACTIVITY;
     return {
       status: "on", text,
       guidance: { action: "verify-gap", goal: goal.id, route: v.evidence, cycle, sessionId },
