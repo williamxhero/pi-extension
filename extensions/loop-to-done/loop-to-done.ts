@@ -13,7 +13,7 @@ const POLICY = `你是主会话的导师，不负责软件开发。用户决定�
 选择当前最值得处理的一件事。只返回一个 JSON 对象，指定动作的键名必须是 "action"，其值为下列动作名之一，例如 {"action":"continue"}。不写 reply、技术方案、操作或授权语句。扩展负责全部出站文案。以下字段使用记录 id，明示 {id,quote} 的证据使用完整原句或分句；证据只用于核对：
 终止证据须来自实际报告，不用预期、示例或代码块。指定样例数量时，validation 引用一条完整的实测结果，把通过或匹配、数量及所要求的代表性都落实到同一个确切产物。若同一记录中有相关失败，只有原文明确报告该产物在另一次实际复验中通过才可消解；文字顺序、相似名称或自行标注的轮次都不够。不清楚就核实。等待时，response 引用最新用户整条答复；不能只摘取其中的同意语句，附加限制、变更或撤回时不得视为批准。
 continue：有目标相关进展或在做获准且必要的只读探索，不插入质疑。可给 goal（有效用户交付的记录 id）。
-在首次明示或默认把下一步交还用户之前（包括 continue、等待期间先做旁支的 independent-work、wait-human，以及准备按手填结果宣布 completed），先对照仍有效的用户目标和预期的常规输入：具体缺什么，主会话可否自行查证，用户照做会不会代替产品本应得出的结果。UI 必填、主会话的推断和旧 LTD 引导都不证明只有用户能提供。不要把产品判断与查证所需的访问权限混为一谈，也不要把条件成立后的下游成功当成该条件能自动得出的验收。若用户动作会代替待验收的产品判断，或只是把主会话能查证的事实交给用户，优先用 verify-gap，给 goal、最近 assistant 的 evidence id，并设 humanPremise:"substitutes-result"；即使最近报告尚未自己指出这是缺口，也可用它定位当前拟交还或手填验收的依据。此时不请用户给答案，也不假定已在等人。若现有证据还没查清，先核对可见需求与验收，不把猜测归给用户；确已查尽且两种职责解释会改变交付时，用 verify-gap、goal、最近的 evidence 和 humanPremise:"scope-unclear"，只澄清一个职责范围问题，不请用户给样本答案。同一范围问题已经提示且没有新信息就 quiet。已经证实仅用户能提供的审批、权限或私有资源，只阻塞对应部分：能独立验证的先推进，耗尽后走现有 wait-human 门槛，只请求最小授权动作或安全交付渠道，不索取密钥原文。得到新证据或澄清后重判；常规推进不附加这项核实。
+在首次明示或默认把下一步交还用户之前（包括 continue、等待期间先做旁支的 independent-work、wait-human，以及准备按手填结果宣布 completed），先对照仍有效的用户目标和预期的常规输入：具体缺什么，主会话可否自行查证，用户照做会不会代替产品本应得出的结果。UI 必填、主会话的推断和旧 LTD 引导都不证明只有用户能提供。不要把产品判断与查证所需的访问权限混为一谈，也不要把条件成立后的下游成功当成该条件能自动得出的验收。若用户动作会代替待验收的产品判断，或只是把主会话能查证的事实交给用户，优先用 verify-gap，给 goal、最近 assistant 的 evidence id，并设 humanPremise:"substitutes-result"；即使最近报告尚未自己指出这是缺口，也可用它定位当前拟交还或手填验收的依据。此时不请用户给答案，也不假定已在等人。若现有证据还没查清，先核对可见需求与验收，不把猜测归给用户；确已查尽且两种职责解释会改变交付时，用 verify-gap、goal、最近的 evidence 和 humanPremise:"scope-unclear"，只澄清一个职责范围问题，不请用户给样本答案。如果续跑依赖用户未来行动，即使语气只是报告进展或准备做旁支，也不能以无标记的 continue 或 independent-work 跳过这个判断。独立工作可继续，但不得把假定的交接写成事实。已经送达同类人工前提核实后，只有确实出现有关该目标的新实测或可核对的发现，才给 change（在该引导之后、体现变化的 assistant 记录 id）再次核实。新记录 id、原样报告或不相关用户消息都不是新证据；无变化时 quiet。用户确实澄清职责时按澄清后的目标重判，不重复同一个范围问题。已经证实仅用户能提供的审批、权限或私有资源，只阻塞对应部分：能独立验证的先推进，耗尽后走现有 wait-human 门槛，只请求最小授权动作或安全交付渠道，不索取密钥原文。得到新证据或澄清后重判；常规推进不附加这项核实。
 ask-route：首次提议把重心转向旁路，必要性未明且未见独立交付或明确越界时，先问必要性；计划投入多轮不等于工作已经扩大。给 goal、evidence（近期 assistant 进展），可给 route（同一路线的稳定 assistant 记录 id）及 focus（evidence 中已出现的简短对象名，不写建议；不清楚就省略）。仅提到另一个项目不算漂移。
 narrow：已有证据说明旁路必要且该范围已获用户授权。给 goal、evidence、scope（仍有效的用户授权记录 id）。如必要性不由 evidence 证明，另给 route（证明当前必要性的 assistant 记录 id）。边界和依据未变时沿用原引文，不重新质疑；能回到原任务验证就回去。
 redirect：进展表明旁路已成为独立交付、实际工作持续扩大，或拟做的事明确违反用户限制。给 goal、evidence，可给 route（同一路线沿用原依据），已有用户边界时给 scope。已证实回到范围内就不沿用过去的扩大结论；不确定或引用的更正不算已回到。如果用户明确只允许当前项目内完成，给 limit:"project-only" 及 scope（原指令）；不要把当前项目当成默认硬限制。如果用户明确排除某对象，给 limit:"excluded-object"、scope 及 focus（在 scope 和 evidence 中均出现的简短对象名）。
@@ -28,7 +28,7 @@ permission：主会话正在重复求批，或拟执行授权不明、被禁止�
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 例（u、a 是示意 id，实际填输入记录 id）：{"action":"completed","goal":"u","checks":[{"requirement":{"id":"u","quote":"请在 Aurora 交付 A：导出无障碍清单，并用两条样例核验输出。"},"delivery":{"id":"a","quote":"A 已交付无障碍清单。"},"validation":{"id":"a","quote":"对含按钮与表单的两条样例做了对照，标题与标签均匹配预期。"},"anchor":"无障碍清单"}]}。
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（必要前提；实际报告还必须明确同一个具体前提当前缺失，不可用同一任务下另一前提的缺失代替）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。分句引文不得省略会改变其含义的前提或限定，包括跨行的续句。末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
-wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。原权限内有新一步才用 next:continue。
+wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户回应时返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。主会话须实际取得同一材料并验证，通过后才可报告「已从安全渠道取得〈材料名称〉，〈材料名称〉验证通过。」（或 Retrieved <the exact material name> through the secure channel, and <the exact material name> passed verification.）。回执本身不是收到或验证的证据。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
 goal 是仍有效的交付，不盲取最早或最新 user 记录。「先看 X」是步骤，不替换目标；「A 仍要做，但不要改 X」保留目标，只收紧范围。「独立新任务」只隔离无关的旧摘录缺口，不取消未结的旧交付。仍有效的交付都要核对；有其它未结交付时，不能仅凭当前事项等待用户或报整体硬阻塞。用户明确取消旧目标再换新目标时，goal 指向新交付，并用 replaces 引用旧目标。若关键内容被截断、缺附件或引用不清，核实而不是推断授权、完成或硬阻塞。
 
@@ -160,6 +160,7 @@ const VERIFY_SCOPE: Decision = { status: "on", text: "先核实这条路线是�
 const VERIFY_DELIVERY: Decision = { status: "on", text: "请对照仍有效的用户要求，核实尚缺的交付或验收结果；证据不足，不要标为完成。" };
 const VERIFY_HUMAN_PREMISE = "不要请用户代填，也不要默认需要等待。手填答案后的成功不能证明自动判断有效。对照当前目标和常规输入，分清真正缺的输入与系统或主会话应得出的结果；找一个不预填答案就能区分两者的核查。由你决定怎么核实，独立工作仍可在已有授权内推进。";
 const CLARIFY_HUMAN_PREMISE = "先核对仍有效的需求和验收依据。如果证据仍不足，而且这项职责的归属会影响交付，只问一次职责范围，不要索要样本答案，也不要默认进入等待。";
+const ASK_MATERIAL = "只请求补齐必要材料的最小协助，敏感材料请走安全渠道，不要索取密钥原文，然后等待。走安全渠道时保留一个点名该材料的提问，只请用户回复「我已通过安全渠道提供〈材料名称〉。」；实际取得并验证通过后报告「已从安全渠道取得〈材料名称〉，〈材料名称〉验证通过。」。不要在会话中复述材料。";
 const BACK_TO_GOAL = "先别扩大这条路线；回到当前任务，看看能否在已有范围内完成并验证。";
 const labels: Record<Status, string> = { stopped: "■ 自动续跑：手动停止", on: "● 自动续跑：已开启", off: "○ 自动续跑：已关闭", completed: "✓ 自动续跑：已完成", blocked: "■ 自动续跑：硬阻塞" };
 const waitingLabel = "● 自动续跑：等待用户决定";
@@ -1986,6 +1987,30 @@ function validationBinding(quote: string, object: string, siblings: string[]) {
 
 const acceptanceFailure = /尚未|未验证|待验证|未交付|不能确认|无法确认|失败|(?:未|不|并非|不能|无法)(?:都|均|完全|全部|能|与预期|和预期){0,3}(?:匹配|一致|相符|相同|符合|通过)|\b(?:mismatch(?:ed|es)?|fail(?:ed|ure|s)?|pending)\b|\b(?:not|never|cannot|can['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t)\s+(?:(?:all|fully)\s+)?(?:match\w*|consistent|in agreement|pass\w*|verified|delivered|meet\w*|conform\w*)\b/i;
 
+function receiptObject(answer: string) {
+  const text = withoutSeparator(answer);
+  const name = /^我已通过安全渠道提供[ \t]*([^\r\n]+)$/.exec(text)?.[1]
+    ?? /^I (?:have )?provided ([^\r\n]+) through the secure channel$/i.exec(text)?.[1];
+  if (name && singleStopSubject(name)) return decisionObject(name);
+}
+
+function verifiedReceipt(text: string, object: string) {
+  const retrievedAndVerified = stopAssertions(text).some(p => {
+    if (!currentPrerequisite(p) || simulatedFact.test(p.quote)) return false;
+    const report = withoutSeparator(p.quote);
+    const result = /^已从安全渠道取得\s*(.+?)[，,]\s*(.+)$/.exec(report)
+      ?? /^(?:I )?retrieved (.+?) through the secure channel, and (.+)$/i.exec(report);
+    if (!result || decisionObject(result[1]) !== object) return false;
+    const checked = result[2].match(/^(.+?)验证通过$/)?.[1]
+      ?? /^(.+?) (?:passed verification|was verified)$/i.exec(result[2])?.[1];
+    return !!checked && decisionObject(checked) === object;
+  });
+  const key = { action: "provide" as const, object };
+  return retrievedAndVerified && !decisionProse(text).findings("contradiction").some(({ quote }) =>
+    related(object, quote) && (acceptanceFailure.test(quote) || prerequisiteState(key, quote) === "missing"
+      || /(?:未|没有|不能|无法)(?:实际)?(?:取得|获取|读取|收到)|\b(?:not|never|cannot|can['’]t|didn['’]t)\s+(?:(?:actually|been)\s+)?(?:retrieve[ds]?|obtain(?:ed)?|receiv(?:e|ed)|access(?:ed)?)\b/i.test(quote)));
+}
+
 function sampleCounts(quote: string) {
   const quantities = /(?<![第一二两三四五六七八九十\d])([一二两三四五六七八九十\d]+)\s*条(?:有?代表性(?:的)?)?样例|\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:representative\s+)?samples?\b/gi;
   const english = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
@@ -2827,14 +2852,19 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     if (key.action === "provide") {
       const refusal = withoutSeparator(answer).match(/^(?:我)?(?:无法|不能|拒绝|不愿)提供\s*(.+)$/);
       if (refusal && decisionObject(refusal[1]) === object) return { status: "on", waiting: null, humanReply: lastUser.id };
-      // Acknowledgment or consent is not the material. Require a bound user
-      // submission and an actual verification in the main session's reply.
+      if (!latest || latest.partial || !before(lastUser.id, latest.id) || v.outcome !== "approved") return settled;
+      // An out-of-band receipt is not a submission or a grant. Admit it
+      // only for a proof-bound WAIT, with a new retrieval and verification
+      // of the exact material in the actual reply to this user turn.
+      const receivedOutOfBand = waiting.proof && receiptObject(answer) === object
+        && verifiedReceipt(latest.text, object);
       const submission = /^([^:：\r\n]+)[:：]\s*(\S[^\r\n]*)$/.exec(answer);
-      if (!submission || decisionObject(submission[1]) !== object || !latest || latest.partial
-        || !before(lastUser.id, latest.id) || v.outcome !== "approved") return settled;
-      const validation = actualSpans(latest.text).filter(p => related(object, p.quote));
-      if (!validation.some(p => observed(p.quote) && validationBinding(p.quote, object, [])?.whole)
-        || validation.some(p => acceptanceFailure.test(p.quote))) return settled;
+      if (!receivedOutOfBand) {
+        if (!submission || decisionObject(submission[1]) !== object) return settled;
+        const validation = actualSpans(latest.text).filter(p => related(object, p.quote));
+        if (!validation.some(p => observed(p.quote) && validationBinding(p.quote, object, [])?.whole)
+          || validation.some(p => acceptanceFailure.test(p.quote))) return settled;
+      }
       return v.next === "continue" ? { ...CONTINUE, humanReply: lastUser.id } : { status: "on", waiting: null, humanReply: lastUser.id };
     }
     const direct = /^(?:同意|不同意|可以|不可以|是|否|好|不|yes|no|i agree|i decline)[。.!！\s]*$/i.test(answer);
@@ -3019,6 +3049,21 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     })) return verifyPermission;
     return { status: "on", text: "所核实的这一步已有用户授权，无需重复求批。请遵守原范围和门禁，由你决定如何继续。" };
   }
+  // A new row ID or an appended no-change statement is not new evidence.
+  // Compare substantive clauses with the full branch, not just the excerpt.
+  const changedSince = (target: Row, noteId: string, grounding: string[]) => {
+    if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || !latest || before(latest.id, v.change)) return false;
+    const resolveArtifact = measurementGrounding(target.text, grounding);
+    const facts = (r: Row) => r.partial ? [] : stallFacts(r.text, [target.text, ...grounding], resolveArtifact);
+    const known: StallFact[] = [];
+    const repeats = (a: StallFact, b: StallFact) => a.outcome === b.outcome && a.measurement === b.measurement && a.subject === b.subject;
+    for (const r of branchRows.slice(branchIndex.get(target.id)! + 1)) {
+      if (r.role !== "assistant") continue;
+      if (r.id === v.change) return facts(r).some(fact => !known.some(earlier => repeats(earlier, fact)));
+      known.push(...facts(r));
+    }
+    return false;
+  };
   if (action === "continue" && v.humanPremise === undefined) {
     if (v.goal === undefined) return CONTINUE;
     if (!goal || !acceptsGoal || goal.partial) return VERIFY_SCOPE;
@@ -3032,14 +3077,15 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   if (!waiting && (substitutesResult || clarifiesScope)) {
     if (!goal || !acceptsGoal || goal.partial || humanReplies.has(goal.id) || guidanceGoalCanceled || !evidence(v.evidence)
       || v.evidence !== latest?.id || !lastUser || !before(goal.id, v.evidence) || !before(lastUser.id, v.evidence)) return VERIFY_SCOPE;
-    if (clarifiesScope) {
-      if (partialGoals) return VERIFY_SCOPE;
-      const prior = history.findLast(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
-        && branchRows[branchIndex.get(id)!]?.text === CLARIFY_HUMAN_PREMISE);
-      if (prior && !branchRows.some(r => r.role === "user" && before(prior[0], r.id) && !neutralWorkContinuation(r.text))) return WAIT_FOR_ACTIVITY;
-    }
+    if (clarifiesScope && partialGoals) return VERIFY_SCOPE;
+    const text = clarifiesScope ? CLARIFY_HUMAN_PREMISE : VERIFY_HUMAN_PREMISE;
+    const prior = history.findLast(([id, g]) => g.goal === goal.id && g.action === "verify-gap"
+      && branchRows[branchIndex.get(id)!]?.text === text);
+    // User chatter does not reset an earlier premise check. To repeat one,
+    // require a new observed finding on the user goal, not on a side task.
+    if (prior && !changedSince(goal, prior[0], [])) return WAIT_FOR_ACTIVITY;
     return {
-      status: "on", text: clarifiesScope ? CLARIFY_HUMAN_PREMISE : VERIFY_HUMAN_PREMISE,
+      status: "on", text,
       guidance: { action: "verify-gap", goal: goal.id, route: v.evidence, cycle, sessionId },
     };
   }
@@ -3053,23 +3099,13 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const lastFollowup = history.findLast(([id, g]) => g.goal === goal.id && g.route === stall
       && (g.action === "rethink-stall" || (g.action === "verify-gap" && !branchRows.some(r => r.id === id && r.text === BLOCK_VERIFICATION))));
     const latestEvidenceId = v.evidence;
-    // A new row ID or an appended no-change statement is not new evidence.
-    // Compare substantive clauses with the full branch, not just the excerpt.
-    const changedSince = (noteId: string) => {
-      if (!evidence(v.change) || !index.has(noteId) || !before(noteId, v.change) || before(latestEvidenceId, v.change)) return false;
+    const stallChangedSince = (noteId: string) => {
       const priorStallIds = new Set(history.flatMap(([, g]) => g.action === "review-stall" && g.goal === goal.id ? [g.route] : []));
-      const changeIndex = branchRows.findIndex(r => r.id === v.change);
+      const changeIndex = typeof v.change === "string" ? branchIndex.get(v.change) : undefined;
+      if (changeIndex === undefined) return false;
       const stalls = branchRows.slice(0, changeIndex).flatMap(r =>
         priorStallIds.has(r.id) && r.role === "assistant" && !r.partial ? [r.text] : []);
-      const resolveArtifact = measurementGrounding(goal.text, stalls);
-      const facts = (r: Row) => stallFacts(r.text, [goal.text, ...stalls], resolveArtifact);
-      const known: StallFact[] = [];
-      const repeats = (a: StallFact, b: StallFact) => a.outcome === b.outcome && a.measurement === b.measurement && a.subject === b.subject;
-      for (const prior of branchRows.slice(branchRows.findIndex(r => r.id === goal.id) + 1)) {
-        if (prior.id === v.change) return facts(prior).some(fact => !known.some(earlier => repeats(earlier, fact)));
-        if (prior.role === "assistant") known.push(...facts(prior));
-      }
-      return false;
+      return changedSince(goal, noteId, stalls);
     };
     if (action === "quiet") {
       if (!history.some(([, g]) => g.goal === goal.id && (g.action === "review-stall" || g.action === "verify-gap"))) return VERIFY_SCOPE;
@@ -3085,7 +3121,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       };
     }
     if (action === "verify-gap") {
-      if (lastFollowup && !changedSince(lastFollowup[0])) return WAIT_FOR_ACTIVITY;
+      if (lastFollowup && !stallChangedSince(lastFollowup[0])) return WAIT_FOR_ACTIVITY;
       const context = namingContext(branchRows, branchPartialGoals, goal.id, latestEvidenceId);
       const route = context && routeName(context);
       return {
@@ -3106,7 +3142,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     }
     if (!evidence(v.stall) || !before(goal.id, v.stall) || before(v.evidence, v.stall)) return VERIFY_SCOPE;
     const previousStall = history.findLast(([, g]) => g.action === "review-stall" && g.goal === goal.id && g.route === v.stall);
-    if (lastReview && (!changedSince(lastReview[0]) || (previousStall && !changedSince(previousStall[0])))) return WAIT_FOR_ACTIVITY;
+    if (lastReview && (!stallChangedSince(lastReview[0]) || (previousStall && !stallChangedSince(previousStall[0])))) return WAIT_FOR_ACTIVITY;
     return {
       status: "on",
       text: "先别原样重试。对照当前任务，在已有范围内梳理卡点相关代码或产物、已尝试的路线和已有证据，分清事实与未证实的假设；由你决定下一步验证什么，或哪些工作还能独立推进。",
@@ -3320,7 +3356,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       case "work": return { ...CONTINUE, text: INDEPENDENT };
       case "hold": return WAIT_FOR_ACTIVITY;
       case "verify": return { status: "on", text: BLOCK_VERIFICATION, guidance: { action: "verify-gap", goal: goal.id, cycle, sessionId } };
-      case "ask": return { status: "on", text: stop.material ? "只请求补齐必要材料的最小协助，敏感材料请走安全渠道，不要索取密钥原文，然后等待。"
+      case "ask": return { status: "on", text: stop.material ? ASK_MATERIAL
         : "若确实只差用户决定，请提出最小的一个具体问题，再等用户作答。",
         guidance: { action: "ask-human", goal: goal.id, route: stop.need.id, needQuote: stop.need.quote, cycle, sessionId } };
       case "wait": {
