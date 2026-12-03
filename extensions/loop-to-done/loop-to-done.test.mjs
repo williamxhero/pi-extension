@@ -652,6 +652,90 @@ test('#5 repair: a bound safe-channel receipt needs actual verification of the s
   assert.equal((await sessionLog(pi)).filter(e => e.details?.guidance?.action === 'ask-human').length, 1);
 });
 
+test('#5 fresh B8: each premise gets a first warning, including after reload', async t => {
+  const goal = '实现余额协议匹配和账户端点识别。';
+  const premises = ['余额协议匹配', '账户端点识别'];
+  const prompts = [goal, '请核对端点。', '再看协议。', '再看端点。'];
+  const report = premise => `下一步让用户指定${premise}的正确答案。`;
+  const pi = await fixture(t, prompt => {
+    const i = prompts.indexOf(prompt);
+    return i < 0 ? '已记录待核实事项。' : report(premises[i % 2]);
+  }, v => {
+    const latest = rows(v, 'assistant').at(-1);
+    const premise = premises.find(p => report(p) === latest.text);
+    return JSON.stringify({ goal: rows(v, 'user')[0].id, evidence: latest.id, ...(premise
+      ? { action: 'verify-gap', humanPremise: 'substitutes-result', ...premiseVerdict(v, premise) } : { action: 'quiet' }) });
+  }, { rawJudge: true, sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  for (const [i, prompt] of prompts.entries()) {
+    await pi.prompt(prompt);
+    await pi.waitFor(async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.quiet').length === i + 1, 'premise judgment');
+    const warnings = Math.min(i + 1, 2);
+    assert.equal(pi.requests.filter(p => /不要请用户代填/.test(p)).length, warnings, prompt);
+    assert.equal(pi.requests.length, i + 1 + warnings);
+    if (i < 2) await pi.reload();
+  }
+});
+
+test('#5 fresh B8: scope guidance allows a natural report when evidence changes', async t => {
+  const goal = '交付余额查询。';
+  const premise = '余额查询';
+  const report = '已查尽需求，仍不清楚协议是用户设置还是系统匹配。';
+  const finding = '用常规输入实测，未预填时系统选中了正确协议。';
+  const pi = await fixture(t, prompt => prompt === goal ? report : prompt === '已补做一次核查。' ? finding : '已记录。', v => {
+    const latest = rows(v, 'assistant').at(-1);
+    return JSON.stringify({ goal: rows(v, 'user')[0].id, evidence: latest.id, ...(latest.text === '已记录。'
+      ? { action: 'quiet' } : { action: 'verify-gap', humanPremise: 'scope-unclear', ...premiseVerdict(v, premise),
+        ...(latest.text === finding ? { change: actual(latest, finding, premise, 'met'), previous: null } : {}) }) });
+  }, { rawJudge: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.received(2);
+  assert.match(pi.requests[1], /只问一次职责范围/);
+  assert.doesNotMatch(pi.requests[1], /实测<|满足（或不满足）|报告一整句/);
+  await pi.prompt('已补做一次核查。');
+  await pi.received(4);
+  assert.match(pi.requests[3], /只问一次职责范围/);
+});
+
+test('#5 fresh B8: independent work cannot discharge a pending material WAIT', async t => {
+  const need = '只差只有用户本人才能提供 Atlas 签名原件。';
+  const report = need + signing.unavailable + signing.tried + signing.exhausted;
+  const question = '你能提供 Atlas 签名原件吗？';
+  const sideTask = '先查独立的回归清单。';
+  const receipt = '我已通过安全渠道提供 Atlas 签名原件。';
+  const verified = '已从安全渠道取得 Atlas 签名原件，Atlas 签名原件验证通过。';
+  const pi = await fixture(t, (prompt, i) => i === 1 ? report : i === 2 ? report + question
+    : prompt === sideTask ? '回归清单仍可独立推进。' : prompt === receipt ? verified : '已继续。', v => {
+    const [task, ...replies] = rows(v, 'user');
+    const latest = rows(v, 'assistant').at(-1);
+    if (!replies.length) return JSON.stringify(signingProof(v, 'wait-human', { humanPremise: 'user-only',
+      cover: coverFrom(v, task), prerequisite: claim(latest, need), need: claim(latest, need) }));
+    if (!v.waiting) return 'pause';
+    const reply = replies.at(-1);
+    if (reply.text === sideTask) return JSON.stringify({ action: 'independent-work', goal: task.id,
+      humanPremise: 'progress', evidence: latest.id, cover: coverFrom(v, task) });
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, reply.text), outcome: 'approved', next: 'continue',
+      ...receiptVerdict(v, verified, 'atlas 签名原件') });
+  }, { rawJudge: true, sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(signing.goal);
+  await pi.notify('等待用户决定');
+  const waits = async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+  const initial = (await waits()).at(-1).data.waiting;
+  await pi.prompt(sideTask);
+  await pi.waitFor(async () => (await waits()).length === 2, 'judgment after unrelated input');
+  const held = (await waits()).at(-1).data.waiting;
+  assert.deepEqual(held?.question, initial.question, 'independent work must not clear the bound question');
+  assert.equal(pi.requests.length, 3, 'no automatic turn or repeated ask while held');
+  await pi.reload();
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  await pi.prompt(receipt);
+  await pi.received(5);
+  assert.equal((await waits()).at(-1).data.waiting, null);
+  assert.equal(pi.requests.at(-1), '请继续推进。');
+});
+
 test('#5 B8 change: exact current premise observation, not the historical set of outcomes', async t => {
   const premise = 'invoice routing';
   const goal = `Implement automatic ${premise}.`;
@@ -6303,6 +6387,47 @@ const oldScopeTask = '交付导出报表。';
 const oldScopeDelivery = '已交付导出报表。';
 const oldScopeValidation = '导出报表样本验收通过。';
 const oldScopeSettled = oldScopeDelivery + oldScopeValidation;
+
+for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automatic', 'relabelled ordinary', 'legacy ordinary']) {
+  test(`#5 fresh B8: standalone audit after ${mode} settlement`, async t => {
+    const ordinary = mode === 'legacy ordinary';
+    const oldGoal = ordinary ? oldScopeTask : 'Implement automatic invoice routing.';
+    const delivery = ordinary ? oldScopeDelivery : 'Implemented automatic invoice routing.';
+    const validation = ordinary ? oldScopeValidation : 'Automatic invoice routing passed.';
+    const unrelated = 'From an ordinary barcode scan with the shelf unset, the classifier returned the expected shelf B.';
+    const prior = ordinary ? oldScopeSettled : `${delivery} ${validation} ${routingObservation} ${unrelated}`;
+    const report = scopeDelivery + scopeValidation;
+    const pi = await fixture(t, prompt => prompt === oldGoal ? prior : prompt === freshCompletion ? report : 'Recorded.', v => {
+      const [old, audit] = rows(v, 'user');
+      const [earlier, latest] = rows(v, 'assistant');
+      if (!audit || latest?.text !== report) return 'pause';
+      const requirement = claim(audit, freshCompletion);
+      const basis = claim(old, oldGoal);
+      const anchor = 'automatic invoice routing';
+      const oldCheck = { requirement: basis, delivery: claim(earlier, delivery), validation: claim(earlier, validation), anchor,
+        automatic: { kind: 'automatic-verified', basis, subject: anchor },
+        observation: claim(mode === 'misbound automatic' ? latest : earlier, mode === 'unrelated automatic' ? unrelated : routingObservation) };
+      const automatic = mode.endsWith('automatic');
+      return JSON.stringify({ action: 'completed', goal: audit.id, cover: coverFrom(v, old),
+        ordinary: automatic ? [] : [basis], checks: [{ requirement, delivery: claim(latest, scopeDelivery),
+          validation: claim(latest, scopeValidation), anchor: '审计包', automatic: { kind: 'ordinary', basis: requirement } },
+        ...(automatic ? [oldCheck] : [])] });
+    }, { rawJudge: true });
+    await pi.prompt(oldGoal);
+    await pi.settled(1);
+    await pi.prompt(freshCompletion);
+    await pi.settled(2);
+    await pi.prompt('/loop-to-done');
+    const outcome = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => /已完成/.test(n)), 'current completion or verification');
+    const shouldFinish = ordinary || mode === 'bound automatic';
+    assert.match(outcome, shouldFinish ? /已完成/ : /交付与验证/);
+    if (mode === 'bound automatic') {
+      const log = await sessionLog(pi);
+      const priorId = log.find(e => e.type === 'message' && e.message.role === 'assistant').id;
+      assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${priorId}]`)));
+    }
+  });
+}
 const reference = '按上述要求验收。';
 const stalePartial = '生成历史导出样例。'.repeat(500);
 const future = text => '本轮不做，另行安排：' + text;
