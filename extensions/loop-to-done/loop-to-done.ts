@@ -1477,12 +1477,22 @@ function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof d
   applicability: Record<string, unknown>, ref: unknown, anchor: string, requirement: ProofCitation, delivery: ProofCitation,
   before: (a: string, b: string) => boolean): { observation?: ProofCitation } | undefined {
   if (applicability.kind === "ordinary") return ref === undefined ? {} : undefined;
+  // The normative tail of this past-tense comparison describes the expected
+  // destination, not a prediction that the reported run will return it.
+  const observedResult = (quote: string) => {
+    if (observed(quote)) return true;
+    const clause = proofSpans(quote, true).at(-1);
+    const pastReturn = clause && /^(.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination the rules say it should return[.!]?$/i.test(clause.quote)
+      && actualStopFact(quote) && !simulatedFact.test(quote) && !simulatedFact.test(clause.quote)
+      && !/\b(?:not|never|no)\b|n['’]t\b/i.test(clause.quote);
+    return !!pastReturn && observed(quote.replace(/\bshould return(?=[.!]?$)/i, "returns"));
+  };
   if (applicability.kind !== "automatic-verified" || applicability.subject !== anchor || !isRecord(ref)
     || !sameCitation(ref.requirement, requirement) || !window.cite(ref.requirement, "user")
-    || typeof ref.result !== "string" || !observed(ref.result)
+    || typeof ref.result !== "string" || !observedResult(ref.result)
     || ref.input !== "answer-unset" || ref.outcome !== "expected-result") return;
   const observation = window.cite(ref, "assistant");
-  if (observation && observed(observation.quote)
+  if (observation && observedResult(observation.quote)
     && (ref.result === observation.quote || proofSpans(observation.quote, true).filter(p => p.quote === ref.result).length === 1)
     && (observation.id === delivery.id ? delivery.end <= observation.start : before(delivery.id, observation.id))) return { observation };
 }
@@ -2529,7 +2539,7 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
   action: "blocked" | "wait-human"; v: Record<string, unknown>; goal: Row; lastUser: Row; latest: Row | undefined;
   coverageKnown: boolean; branchRows: Row[]; branchIndex: Map<string, number>; humanReplies: Set<string>; scope?: GoalScope;
   history: [string, Guidance][]; row: (id: unknown, role: Row["role"]) => Row | undefined;
-  ordinary: (requirement: Citation) => boolean;
+  ordinary: (obligation: StopObligation) => boolean;
 }): StopDisposition {
   const citeProof = (ref: unknown, role: "user" | "assistant", grouped = false) => citeProofFrom(row, ref, role, grouped);
   const before = (a: string, b: string) => branchIndex.get(a)! < branchIndex.get(b)!;
@@ -2689,7 +2699,7 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
   if (!target || target.delivery || target.verification
     || (target.kind === "retention" && !related(target.object, prerequisite.quote))) return verify("requirement not shown unmet", [requirement]);
   const unresolved = obligations.filter(o => o !== target && !o.retired && !(o.verification
-    && (o.kind === "verification" || o.delivery) && ordinary(o.source)));
+    && (o.kind === "verification" || o.delivery) && ordinary(o)));
   if (unresolved.length) return verify("unresolved obligation coverage", unresolved.map(o => o.source));
   const prerequisiteAssertion = assertionFor(prerequisite);
   const authority = assertionFor(unavailable);
@@ -2969,7 +2979,11 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const target = { ...old, text: waiting.proof?.requirement.quote ?? old.text };
       const [first] = directPermissionSpans(lastUser.text);
       const canceled = first?.quote === lastUser.text.trim() && canceledDelivery(first.quote);
-      if (canceled && standaloneDeliveries(target.text)?.includes(canceled)) return { status: "on", waiting: null };
+      if (canceled) {
+        const change = waiting.proof ? goalChange(target.text) : undefined;
+        const delivery = change?.index === 0 ? target.text.slice(change[0].length).trimStart() : target.text;
+        if (standaloneDeliveries(delivery)?.includes(canceled)) return { status: "on", waiting: null };
+      }
       if (first && lastUser.text.trimStart().startsWith(first.quote) && !questioned(first.quote)
         && explicitlyReplacesGoal(lastUser, target)) {
         // The normal gates still decide what can run on the replacement.
@@ -3419,8 +3433,13 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   }
   const verify = { status: "on" as const, text: "请对照仍有效的用户需求，逐项汇总交付与验证结果；若存在外部阻塞，列出已检查的替代路线、实际结果及仍可独立推进的事项。不要只报完成或重复失败操作。" };
   const citeProof = (ref: unknown, role: "user" | "assistant", grouped = false) => citeProofFrom(row, ref, role, grouped);
-  const ordinary = (requirement: Citation) => !!currentWindow && Array.isArray(v.ordinary)
-    && v.ordinary.some(ref => sameCitation(ref, requirement) && currentWindow.cite(ref, "user"));
+  const ordinaryResultClear = (object: string | undefined, requirement: ProofCitation, delivery?: ProofCitation) =>
+    !!currentWindow && !branchRows.slice(branchIndex.get(delivery?.id ?? requirement.id)!).some(r =>
+      r.role === "assistant" && currentWindow.contains(r.id, "assistant")
+      && ordinaryResultConflict(object, r.text, r.id === delivery?.id ? delivery.end : 0));
+  const ordinary = ({ source, object, delivery }: StopObligation) => !!currentWindow && Array.isArray(v.ordinary)
+    && v.ordinary.some(ref => sameCitation(ref, source) && currentWindow.cite(ref, "user"))
+    && ordinaryResultClear(object, source, delivery);
   const settled = scoped ? scope.settled : new Set<string>();
   const suppliedChecks: unknown[] = Array.isArray(v.checks) ? v.checks : [];
   const validateCompletion = (): Decision | undefined => {
@@ -3495,9 +3514,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         || !currentWindow.contains(validation.id, "assistant")) return verify;
       const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, requirement, delivery, before);
       if (!automatic) return verify;
-      if (applicability.kind === "ordinary" && branchRows.slice(branchIndex.get(delivery.id)!).some(r =>
-        r.role === "assistant" && currentWindow.contains(r.id, "assistant")
-        && ordinaryResultConflict(object, r.text, r.id === delivery.id ? delivery.end : 0))) return verify;
+      if (applicability.kind === "ordinary" && !ordinaryResultClear(object, requirement, delivery)) return verify;
       const { observation } = automatic;
       // Temporal scope is the only extra constraint for prior checks; the
       // actual observation contract above is identical for both check types.

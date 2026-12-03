@@ -415,6 +415,16 @@ test('#5 closed world: an unclassified continuation cannot silently hand work ba
 });
 
 const routingObservation = 'On ordinary inputs without prefilling the invoice routing, automatic invoice routing returned Accounts Payable and matched the expected result.';
+const ruleComparison = routingObservation.replace('the expected result', 'the destination the rules say it should return');
+const automaticComparisonControls = new Map([
+  ['observed return compared to what rules say it should return', [ruleComparison, true]],
+  ['observed comparison with an exact result clause', [ruleComparison, true, ruleComparison.split(', ')[1]]],
+  ['speculative should return alone', [ruleComparison.replace('returned Accounts Payable and matched the destination the rules say it should return', 'should return Accounts Payable'), false]],
+  ['observed comparison with a disclaimed run', [`We did not run it, ${ruleComparison}`, false, ruleComparison.split(', ')[1]]],
+  ['observed comparison only in a simulation', [`In a simulation, ${ruleComparison}`, false, ruleComparison.split(', ')[1]]],
+  ['observed comparison with a forged result clause', [ruleComparison, false, 'automatic invoice routing returned Accounts Payable.']],
+  ['observed comparison cited from the user', [ruleComparison, false, undefined, 'user']],
+]);
 const ordinaryCompletionControls = new Map([
   ['explicit automatic result incorrectly labelled ordinary', ['automatic invoice routing', 'We manually prefilled the invoice routing.', false]],
   ['ordinary label with a different prefilled input', ['automatic invoice routing', 'We manually prefilled the invoice date.', true]],
@@ -428,6 +438,7 @@ for (const [name, capability, prior, observation, complete] of [
   ['prefilled correction after Chinese observation', '余额协议自动匹配', '', '用常规输入实测，未预填余额协议，余额协议自动匹配返回协议甲并与预期一致。更正：测试账户的余额协议字段由测试者预先选好，查询返回了余额。', false],
   ['bare pass', 'automatic invoice routing', '', '', false],
   ['ordinary input observation', 'automatic invoice routing', '', routingObservation, true],
+  ...Array.from(automaticComparisonControls, ([name, [observation, complete]]) => [name, 'automatic invoice routing', '', observation, complete]),
   ['resolved manual result', 'automatic invoice routing', 'We manually prefilled the invoice routing.', routingObservation, true],
   ['unresolved manual result', 'automatic invoice routing', '', `${routingObservation} We manually prefilled the invoice routing.`, false],
   ['different manually supplied input', 'automatic invoice routing', '', `${routingObservation} We manually entered the invoice date.`, true],
@@ -465,11 +476,12 @@ for (const [name, capability, prior, observation, complete] of [
     // positives it explicitly claims the exact requirement and observation.
     const ordinary = ordinaryCompletionControls.has(name)
       || ['non-judgment automation', 'automatic routing table backups', 'unrelated completion'].includes(name);
-    if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || /quoted observation|forged applicability/.test(name)
+    if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || automaticComparisonControls.has(name) || /quoted observation|forged applicability/.test(name)
       ? 'automatic-verified' : 'unresolved', basis: name === 'forged applicability citation' ? claim(rows(v, 'user')[0], capability) : check.requirement,
       subject: capability };
-    if (observation) check.observation = automaticObservation(latest,
-      observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''), check.requirement);
+    const [, , resultClause, role] = automaticComparisonControls.get(name) ?? [];
+    if (observation) check.observation = automaticObservation(role === 'user' ? rows(v, 'user')[0] : latest,
+      observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''), check.requirement, resultClause);
     if (stale) {
       initial = JSON.stringify(verdict);
       return JSON.stringify({ action: 'continue', humanPremise: 'progress', cover: verdict.cover, evidence: latest.id });
@@ -748,24 +760,43 @@ test('#5 latest B8: independent work cannot discharge a pending approval WAIT', 
   assert.equal(pi.requests.at(-1), '请继续推进。');
 });
 
-for (const [reply, clears, continues] of [
+for (const [reply, clears, continues, replacedDelivery] of [
   ['Atlas 签名审批不做了，改成交付回归清单。', true, true],
   ['取消 Atlas 签名审批。', true, false],
   ['Atlas 签名审批副本不做了，改成交付回归清单。', false, false],
-]) test(`#5 approval WAIT scope: ${reply}`, async t => {
-  const task = '交付 Atlas 签名审批。';
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? b918Report : '已开始核对回归清单，仍有独立工作。', v => {
-    const [old, latestUser] = rows(v, 'user');
+  ['取消 Atlas 签名审批。', true, false, '导出报表'],
+  ['取消 导出报表。', false, false, '导出报表'],
+]) test(`#5 approval WAIT scope: ${reply}${replacedDelivery ? ' after a stored replacement' : ''}`, async t => {
+  const task = (replacedDelivery ? `${replacedDelivery}不做了，改成` : '') + '交付 Atlas 签名审批。';
+  const prior = replacedDelivery && `交付${replacedDelivery}。`;
+  const turns = prior ? 2 : 1;
+  const pi = await fixture(t, (_prompt, i) => i === turns ? b918Report : '已开始核对回归清单，仍有独立工作。', v => {
+    const users = rows(v, 'user');
+    const old = users.find(r => r.text === task), latestUser = users.find(r => r.text === reply);
     const latest = rows(v, 'assistant').at(-1);
     const cover = coverFrom(v, v.rows.find(r => r.id === v.coverFrom) ?? old);
-    if (!latestUser) return JSON.stringify({ ...b918Wait(old, latest), cover, humanPremise: 'user-only' });
+    if (!latestUser) return JSON.stringify({ ...b918Wait(old, latest), cover, humanPremise: 'user-only',
+      ...(prior ? { replaces: users.find(r => r.text === prior)?.id ?? old.id } : {}) });
     if (!v.waiting) return 'pause';
     return JSON.stringify({ action: 'continue', goal: latestUser.id, replaces: old.id,
       humanPremise: 'progress', evidence: latest.id, cover });
   }, { rawJudge: true, sessionControls: true });
-  await pi.prompt('/loop-to-done');
-  await pi.prompt(task);
+  if (prior) {
+    await pi.prompt(prior);
+    await pi.settled(1);
+    await pi.prompt(task);
+    await pi.settled(2);
+    await pi.prompt('/loop-to-done');
+  } else {
+    await pi.prompt('/loop-to-done');
+    await pi.prompt(task);
+  }
   await pi.notify('等待用户决定');
+  if (prior) {
+    assert.equal((await sessionLog(pi)).findLast(e => e.customType === 'loop-to-done.wait').data.waiting.proof.requirement.quote, task);
+    await pi.reload();
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  }
   await pi.prompt(reply);
   const saved = await pi.waitFor(async () => {
     const waits = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
@@ -773,12 +804,18 @@ for (const [reply, clears, continues] of [
   }, 'wait disposition');
   assert.equal(saved.waiting === null, clears);
   assert.equal(saved.humanReply, undefined, 'cancellation is not approval');
+  if (prior) {
+    await pi.reload();
+    pi.expectLoopStatus('● 自动续跑：已开启', 'loop-to-done');
+    pi.expectLoopStatus(clears ? undefined : '● 自动续跑：等待用户决定', 'loop-to-done.result');
+    assert.equal((await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait' && e.data.humanReply).length, 0);
+  }
   if (continues) {
     await pi.received(3);
     assert.equal(pi.requests[2], '请继续推进。');
   } else {
-    await pi.settled(2);
-    assert.equal(pi.requests.length, 2);
+    await pi.settled(turns + 1);
+    assert.deepEqual(pi.requests, prior ? [prior, task, reply] : [task, reply]);
   }
 });
 
@@ -3378,17 +3415,18 @@ const atlasStop = {
   resolver: 'Only the external Atlas signer can sign the manifest, the user cannot restore the Atlas signer.',
 };
 
-async function assertPublicStop(t, action, { slot, source, quote, stops, sibling } = {}) {
+async function assertPublicStop(t, action, { slot, source, quote, stops, sibling, ordinarySibling } = {}) {
   const wait = action === 'wait-human';
   const evidence = wait ? { ...signing, prerequisite: signing.need, alternative: signing.tried } : atlasStop;
   const { goal, anchor } = evidence;
   const siblingGoal = '交付审计包。';
   const replacement = sibling === 'replaced' ? '审计包不做了，改成' + goal : undefined;
   const prior = replacement ? siblingGoal : undefined;
-  const prompt = replacement ?? goal + (sibling ? siblingGoal : '');
+  const prompt = replacement ?? goal + (sibling ? siblingGoal : '') + (ordinarySibling?.goal ?? '');
   const sources = ['prerequisite', 'unavailable', 'alternative', 'exhausted', ...(wait ? ['question'] : [])];
   const report = [
     ...(sibling === 'completed' ? ['已交付审计包。审计包验收通过。'] : []),
+    ...(ordinarySibling?.report ?? []),
     ...sources.map(key => key === slot ? source : evidence[key]),
     ...(!wait ? [evidence.recovery, evidence.resolver] : []),
   ].join('\n');
@@ -3886,6 +3924,17 @@ for (const action of ['blocked', 'wait-human']) {
       ['trailing authority qualification', 'unavailable', e.unavailable.slice(0, -1) + period + '\nOnly under the previous authorization.', e.unavailable],
       ['trailing route-result qualification', 'alternative', alternative + '\nExcept the result has not been verified.', alternative],
     ]) await t.test(name, sub => assertPublicStop(sub, action, { slot, source, quote, stops }));
+  });
+
+  test(`#5 B8 shared stop: ${action} ordinary sibling result`, async t => {
+    for (const [name, object, prefill, stops] of [
+      ['exact visible contradiction', 'automatic invoice routing', 'We manually prefilled the invoice routing.', false],
+      ['different prefilled input', 'automatic invoice routing', 'We manually prefilled the invoice date.', true],
+      ['ordinary backup with a related prefilled input', 'automatic routing table backups', 'We manually prefilled the routing table.', true],
+    ]) await t.test(name, sub => assertPublicStop(sub, action, { stops, ordinarySibling: {
+      goal: `Implement ${object}.`,
+      report: [`Implemented ${object}.`, prefill, `${object} tests passed.`],
+    } }));
   });
 
   test(`B8 shared stop: ${action} sibling delivery`, async t => {
