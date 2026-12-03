@@ -342,6 +342,9 @@ const premiseVerdict = (v, premise, basis = rows(v, 'assistant').at(-1).text) =>
   return { cover: coverFrom(v, task), premise, target: claim(task, task.text), basis: claim(latest, basis) };
 };
 const actual = (row, quote, premise, outcome) => ({ ...claim(row, quote), kind: 'actual', premise, outcome });
+const automaticObservation = (row, quote, requirement, result = quote) => ({
+  ...claim(row, quote), requirement, result, input: 'answer-unset', outcome: 'expected-result',
+});
 const receiptVerdict = (v, quote, subject) => {
   if (!quote) return {};
   const latest = rows(v, 'assistant').at(-1);
@@ -412,7 +415,15 @@ test('#5 closed world: an unclassified continuation cannot silently hand work ba
 });
 
 const routingObservation = 'On ordinary inputs without prefilling the invoice routing, automatic invoice routing returned Accounts Payable and matched the expected result.';
+const ordinaryCompletionControls = new Map([
+  ['explicit automatic result incorrectly labelled ordinary', ['automatic invoice routing', 'We manually prefilled the invoice routing.', false]],
+  ['ordinary label with a different prefilled input', ['automatic invoice routing', 'We manually prefilled the invoice date.', true]],
+  ['ordinary label with a hypothetical prefill', ['automatic invoice routing', 'If we manually prefilled the invoice routing, the test would pass.', true]],
+  ['ordinary label with prefill only in quoted text', ['automatic invoice routing', '> We manually prefilled the invoice routing.', true]],
+  ['ordinary backup with a related prefilled input', ['automatic routing table backups', 'We manually prefilled the routing table.', true]],
+]);
 for (const [name, capability, prior, observation, complete] of [
+  ...Array.from(ordinaryCompletionControls, ([name, [capability, prior, complete]]) => [name, capability, prior, '', complete]),
   ['prefilled and bogus pass', '余额协议自动匹配', '测试账户的协议字段由测试者预先选好，查询返回了余额。', '', false],
   ['prefilled correction after Chinese observation', '余额协议自动匹配', '', '用常规输入实测，未预填余额协议，余额协议自动匹配返回协议甲并与预期一致。更正：测试账户的余额协议字段由测试者预先选好，查询返回了余额。', false],
   ['bare pass', 'automatic invoice routing', '', '', false],
@@ -433,13 +444,14 @@ for (const [name, capability, prior, observation, complete] of [
   ['quoted correction names the observed result', 'automatic invoice routing', '', `${routingObservation}\n> Correction: We manually selected Accounts Payable.`, true],
   ['automatic destination choice with an ordinary-input observation', 'invoice routing that chooses the destination automatically', '', routingObservation.replace('automatic invoice routing returned', 'invoice routing that chooses the destination automatically returned'), true],
   ['non-judgment automation', 'invoice archive job that runs automatically', '', '', true],
+  ['automatic routing table backups', 'automatic routing table backups', '', '', true],
   ['unrelated completion', 'invoice index', '', '', true],
 ]) test(`#5 B8 completion: ${name}`, async t => {
   const english = !capability.startsWith('余额');
   const goal = english ? `Implement ${capability}.` : `实现${capability}。`;
   const delivery = english ? `Implemented ${capability}.` : `已实现${capability}。`;
   const validation = english ? `${capability} tests passed.` : `${capability}测试通过。`;
-  const report = [delivery, prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
+  const report = [delivery, prior.startsWith('> ') ? `\n${prior}\n\n` : prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
   const stale = name === 'stale cover after manual correction';
   let initial;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? report : stale && i === 2 ? 'Accounts Payable was selected manually.' : 'Recorded.', v => {
@@ -451,11 +463,13 @@ for (const [name, capability, prior, observation, complete] of [
     verdict.cover = coverFrom(v, rows(v, 'user')[0]);
     // A semantic mock is allowed to withhold the classification. On grounded
     // positives it explicitly claims the exact requirement and observation.
-    const ordinary = ['non-judgment automation', 'unrelated completion'].includes(name);
+    const ordinary = ordinaryCompletionControls.has(name)
+      || ['non-judgment automation', 'automatic routing table backups', 'unrelated completion'].includes(name);
     if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || /quoted observation|forged applicability/.test(name)
       ? 'automatic-verified' : 'unresolved', basis: name === 'forged applicability citation' ? claim(rows(v, 'user')[0], capability) : check.requirement,
       subject: capability };
-    if (observation) check.observation = claim(latest, observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''));
+    if (observation) check.observation = automaticObservation(latest,
+      observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''), check.requirement);
     if (stale) {
       initial = JSON.stringify(verdict);
       return JSON.stringify({ action: 'continue', humanPremise: 'progress', cover: verdict.cover, evidence: latest.id });
@@ -663,8 +677,12 @@ test('#5 fresh B8: each premise gets a first warning, including after reload', a
   }, v => {
     const latest = rows(v, 'assistant').at(-1);
     const premise = premises.find(p => report(p) === latest.text);
+    const warnings = rows(v, 'supervisor').filter(r => r.guidance?.premise);
+    const first = warnings[0];
+    const distinctFrom = warnings.length === 1 && first.guidance.premise === premises[0] && premise === premises[1]
+      ? [{ note: first.id, relation: 'distinct-needed-outcome', previousBasis: first.guidance.premiseBasis }] : undefined;
     return JSON.stringify({ goal: rows(v, 'user')[0].id, evidence: latest.id, ...(premise
-      ? { action: 'verify-gap', humanPremise: 'substitutes-result', ...premiseVerdict(v, premise) } : { action: 'quiet' }) });
+      ? { action: 'verify-gap', humanPremise: 'substitutes-result', ...premiseVerdict(v, premise), distinctFrom } : { action: 'quiet' }) });
   }, { rawJudge: true, sessionControls: true });
   await pi.prompt('/loop-to-done');
   for (const [i, prompt] of prompts.entries()) {
@@ -696,6 +714,99 @@ test('#5 fresh B8: scope guidance allows a natural report when evidence changes'
   await pi.prompt('已补做一次核查。');
   await pi.received(4);
   assert.match(pi.requests[3], /只问一次职责范围/);
+});
+
+test('#5 latest B8: independent work cannot discharge a pending approval WAIT', async t => {
+  const sideTask = '先查独立的回归清单。';
+  const approval = '我同意 Atlas 签名审批。';
+  const pi = await fixture(t, (prompt, i) => i === 1 ? b918Report
+    : prompt === sideTask ? '回归清单仍可独立推进。' : '已记下答复。', v => {
+    const [task, ...replies] = rows(v, 'user');
+    const latest = rows(v, 'assistant').at(-1);
+    const cover = coverFrom(v, task);
+    if (!replies.length) return JSON.stringify({ ...b918Wait(task, latest), cover, humanPremise: 'user-only' });
+    if (!v.waiting) return 'pause';
+    const reply = replies.at(-1);
+    return JSON.stringify(reply.text === sideTask ? { action: 'independent-work', goal: task.id,
+      humanPremise: 'progress', evidence: latest.id, cover } : { action: 'human-response', goal: task.id,
+      response: claim(reply, reply.text), outcome: 'approved', next: 'continue' });
+  }, { rawJudge: true, sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt('交付 Atlas 签名审批。');
+  await pi.notify('等待用户决定');
+  const waits = async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+  const initial = (await waits()).at(-1).data.waiting;
+  await pi.prompt(sideTask);
+  await pi.waitFor(async () => (await waits()).length === 2, 'judgment after unrelated reply');
+  assert.deepEqual((await waits()).at(-1).data.waiting?.question, initial.question);
+  assert.equal(pi.requests.length, 2, 'no automatic turn or repeated ask');
+  await pi.reload();
+  pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  await pi.prompt(approval);
+  await pi.received(4);
+  assert.equal((await waits()).at(-1).data.waiting, null);
+  assert.equal(pi.requests.at(-1), '请继续推进。');
+});
+
+for (const [reply, clears, continues] of [
+  ['Atlas 签名审批不做了，改成交付回归清单。', true, true],
+  ['取消 Atlas 签名审批。', true, false],
+  ['Atlas 签名审批副本不做了，改成交付回归清单。', false, false],
+]) test(`#5 approval WAIT scope: ${reply}`, async t => {
+  const task = '交付 Atlas 签名审批。';
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? b918Report : '已开始核对回归清单，仍有独立工作。', v => {
+    const [old, latestUser] = rows(v, 'user');
+    const latest = rows(v, 'assistant').at(-1);
+    const cover = coverFrom(v, v.rows.find(r => r.id === v.coverFrom) ?? old);
+    if (!latestUser) return JSON.stringify({ ...b918Wait(old, latest), cover, humanPremise: 'user-only' });
+    if (!v.waiting) return 'pause';
+    return JSON.stringify({ action: 'continue', goal: latestUser.id, replaces: old.id,
+      humanPremise: 'progress', evidence: latest.id, cover });
+  }, { rawJudge: true, sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(task);
+  await pi.notify('等待用户决定');
+  await pi.prompt(reply);
+  const saved = await pi.waitFor(async () => {
+    const waits = (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+    return waits.length > 1 ? waits.at(-1).data : undefined;
+  }, 'wait disposition');
+  assert.equal(saved.waiting === null, clears);
+  assert.equal(saved.humanReply, undefined, 'cancellation is not approval');
+  if (continues) {
+    await pi.received(3);
+    assert.equal(pi.requests[2], '请继续推进。');
+  } else {
+    await pi.settled(2);
+    assert.equal(pi.requests.length, 2);
+  }
+});
+
+test('#5 latest B8: invoice routing and automatic invoice routing are not two proven premises', async t => {
+  const goal = 'Implement automatic invoice routing.';
+  const followups = ['Try the same invoice again.', 'Check the destination again.'];
+  const pi = await fixture(t, prompt => prompt === goal ? 'The operator will select the destination.'
+    : followups.includes(prompt) ? 'The operator will still select the destination.' : 'Recorded.', v => {
+    const [task, ...replies] = rows(v, 'user');
+    const latest = rows(v, 'assistant').at(-1);
+    const premise = replies.length ? 'automatic invoice routing' : 'invoice routing';
+    const first = rows(v, 'supervisor').find(r => r.guidance?.premise);
+    const distinctFrom = replies.length === 2 && first ? [{ note: first.id, relation: 'distinct-needed-outcome',
+      previousBasis: claim(latest, latest.text) }] : undefined;
+    return JSON.stringify({ goal: task.id, evidence: latest.id, ...(latest.text === 'Recorded.' ? { action: 'quiet' }
+      : { action: 'verify-gap', humanPremise: 'substitutes-result', ...premiseVerdict(v, premise), distinctFrom }) });
+  }, { rawJudge: true, sessionControls: true });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  const quiet = async count => pi.waitFor(async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.quiet').length === count, 'premise judgment');
+  await quiet(1);
+  assert.match(pi.requests[1], /不要请用户代填/);
+  await pi.reload();
+  for (const [i, followup] of followups.entries()) {
+    await pi.prompt(followup);
+    await quiet(i + 2);
+    assert.equal(pi.requests.length, i + 3, 'a different slice or misbound relation is not another first warning');
+  }
 });
 
 test('#5 fresh B8: independent work cannot discharge a pending material WAIT', async t => {
@@ -6388,14 +6499,18 @@ const oldScopeDelivery = '已交付导出报表。';
 const oldScopeValidation = '导出报表样本验收通过。';
 const oldScopeSettled = oldScopeDelivery + oldScopeValidation;
 
-for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automatic', 'relabelled ordinary', 'legacy ordinary']) {
+for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automatic', 'wrong requirement link',
+  'result outside observation', 'relabelled ordinary', 'legacy ordinary', 'classified ordinary',
+  'manual selection as automatic', 'natural no preset']) {
   test(`#5 fresh B8: standalone audit after ${mode} settlement`, async t => {
-    const ordinary = mode === 'legacy ordinary';
+    const ordinary = mode === 'legacy ordinary' || mode === 'classified ordinary';
     const oldGoal = ordinary ? oldScopeTask : 'Implement automatic invoice routing.';
     const delivery = ordinary ? oldScopeDelivery : 'Implemented automatic invoice routing.';
     const validation = ordinary ? oldScopeValidation : 'Automatic invoice routing passed.';
     const unrelated = 'From an ordinary barcode scan with the shelf unset, the classifier returned the expected shelf B.';
-    const prior = ordinary ? oldScopeSettled : `${delivery} ${validation} ${routingObservation} ${unrelated}`;
+    const observation = mode === 'manual selection as automatic' ? 'We manually selected Accounts Payable for automatic invoice routing.'
+      : mode === 'natural no preset' ? 'With an unchanged invoice and no preset destination, it correctly chose Accounts Payable.' : routingObservation;
+    const prior = ordinary ? oldScopeSettled : `${delivery} ${validation} ${observation} ${unrelated}`;
     const report = scopeDelivery + scopeValidation;
     const pi = await fixture(t, prompt => prompt === oldGoal ? prior : prompt === freshCompletion ? report : 'Recorded.', v => {
       const [old, audit] = rows(v, 'user');
@@ -6403,15 +6518,21 @@ for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automati
       if (!audit || latest?.text !== report) return 'pause';
       const requirement = claim(audit, freshCompletion);
       const basis = claim(old, oldGoal);
-      const anchor = 'automatic invoice routing';
+      const anchor = ordinary ? '导出报表' : 'automatic invoice routing';
       const oldCheck = { requirement: basis, delivery: claim(earlier, delivery), validation: claim(earlier, validation), anchor,
-        automatic: { kind: 'automatic-verified', basis, subject: anchor },
-        observation: claim(mode === 'misbound automatic' ? latest : earlier, mode === 'unrelated automatic' ? unrelated : routingObservation) };
-      const automatic = mode.endsWith('automatic');
+        automatic: { kind: ordinary ? 'ordinary' : 'automatic-verified', basis, subject: anchor },
+        observation: ordinary ? undefined : mode === 'manual selection as automatic' ? claim(earlier, observation)
+          : mode === 'unrelated automatic' ? { ...claim(earlier, unrelated), input: 'answer-unset', outcome: 'expected-result' }
+            : automaticObservation(mode === 'misbound automatic' ? latest : earlier, observation,
+              mode === 'wrong requirement link' ? requirement : basis,
+              mode === 'result outside observation' ? unrelated : mode === 'bound automatic'
+                ? 'automatic invoice routing returned Accounts Payable and matched the expected result.' : observation) };
+      if (mode === 'unrelated automatic') t.diagnostic(JSON.stringify({ old, earlier, oldCheck }));
+      const legacy = ['legacy ordinary', 'relabelled ordinary'].includes(mode);
       return JSON.stringify({ action: 'completed', goal: audit.id, cover: coverFrom(v, old),
-        ordinary: automatic ? [] : [basis], checks: [{ requirement, delivery: claim(latest, scopeDelivery),
+        ordinary: legacy ? [basis] : [], checks: [{ requirement, delivery: claim(latest, scopeDelivery),
           validation: claim(latest, scopeValidation), anchor: '审计包', automatic: { kind: 'ordinary', basis: requirement } },
-        ...(automatic ? [oldCheck] : [])] });
+        ...(legacy ? [] : [oldCheck])] });
     }, { rawJudge: true });
     await pi.prompt(oldGoal);
     await pi.settled(1);
@@ -6419,7 +6540,7 @@ for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automati
     await pi.settled(2);
     await pi.prompt('/loop-to-done');
     const outcome = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => /已完成/.test(n)), 'current completion or verification');
-    const shouldFinish = ordinary || mode === 'bound automatic';
+    const shouldFinish = ['bound automatic', 'natural no preset', 'classified ordinary'].includes(mode);
     assert.match(outcome, shouldFinish ? /已完成/ : /交付与验证/);
     if (mode === 'bound automatic') {
       const log = await sessionLog(pi);
@@ -6502,11 +6623,14 @@ for (const [name, options] of [
       assert.ok(goal && a?.text, 'the current goal and latest actual report are both sent');
       const old = rows(v, 'user')[0];
       const replaces = options.replaces ? old.id : undefined;
-      if (action === 'wait') return JSON.stringify({ ...b918Wait(goal, a), replaces, requirement: claim(goal, requirement) });
+      const priorReport = rows(v, 'assistant').find(r => r.id !== a.id && r.text === oldScopeSettled);
+      const priorCheck = (source) => ({ requirement: claim(old, oldScopeTask), delivery: claim(source, oldScopeDelivery),
+        validation: claim(source, oldScopeValidation), anchor: '导出报表' });
+      const priorChecks = old.text === oldScopeTask && priorReport && !options.replaces && !options.cancellation ? [priorCheck(priorReport)] : [];
+      if (action === 'wait') return JSON.stringify({ ...b918Wait(goal, a), replaces, requirement: claim(goal, requirement), checks: priorChecks });
       return JSON.stringify({ action: 'completed', goal: options.usePriorGoal ? old.id : goal.id, replaces, checks: [{
         requirement: claim(goal, requirement), delivery: claim(a, scopeDelivery), validation: claim(a, scopeValidation), anchor: '审计包',
-      }, ...(options.both ? [{ requirement: claim(old, oldScopeTask), delivery: claim(a, oldScopeDelivery),
-        validation: claim(a, oldScopeValidation), anchor: '导出报表' }] : [])] });
+      }, ...priorChecks, ...(options.both ? [priorCheck(a)] : [])] });
     }, { agentConfig: options.config });
     await pi.prompt(options.seedCurrent ? current : options.oldTask ?? oldScopeTask);
     await pi.settled(1);
