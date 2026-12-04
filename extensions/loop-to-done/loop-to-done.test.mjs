@@ -489,6 +489,7 @@ for (const [name, result, complete, { copy, follow, badCitation, samples, polite
   ['B8 Standards: a rerun plan does not undo a quality finding', { record: {} }, false, { samples: 'representative', follow: 'quality-and-plan' }],
   ['B8 plan clause: a same-run quality finding survives a later plan', { record: {} }, false, { samples: 'representative', follow: 'same-run-quality-and-plan' }],
   ['B8 plan clause: a separate manual trial stays separate before a later plan', { record: {} }, true, { samples: 'representative', follow: 'manual-quality-and-plan' }],
+  ['B8 plan clause: the plan can qualify the finding as a separate manual trial', { record: {} }, true, { samples: 'representative', follow: 'plan-qualifies-quality' }],
   ['B8 Standards: a same-sentence scope qualifier keeps the finding manual', { record: {} }, true, { samples: 'representative', follow: 'quality-qualified' }],
   ['B8 Standards: a separate sentence does not rescope a quality finding', { record: {} }, false, { samples: 'representative', follow: 'quality-separate' }],
   ['B8 Standards: a quality tag question is not a finding', { record: {} }, true, { samples: 'representative', follow: 'quality-tag' }],
@@ -527,6 +528,7 @@ for (const [name, result, complete, { copy, follow, badCitation, samples, polite
     'quality-and-plan': sampleCorrection.replace(/\.$/, '; we plan to rerun the check.'),
     'same-run-quality-and-plan': `The ${capability} used nonrepresentative samples on that same run; we plan to rerun it.`,
     'manual-quality-and-plan': `The ${capability} used nonrepresentative samples in that separate manual trial; we plan to rerun it.`,
+    'plan-qualifies-quality': sampleCorrection.replace(/\.$/, '; we plan to rerun it because that finding was from a separate manual trial.'),
     'quality-qualified': sampleCorrection.replace(/\.$/, '; this only describes the separate manual trial.'),
     'quality-separate': `${sampleCorrection} This only describes the separate manual trial.`,
     'quality-tag': sampleCorrection.replace(/\.$/, ', right?'),
@@ -3132,6 +3134,10 @@ const qualifiedAuditPass = `${countedAuditPass.slice(0, -1)}; this only describe
 for (const [name, report, validation, completed] of [
   ['exact observed pass', countedAuditPass, countedAuditPass, true],
   ['manual-trial qualifier cannot be omitted', qualifiedAuditPass, countedAuditPass.slice(0, -1), false],
+  ...[['LF', '\n'], ['CRLF', '\r\n']].flatMap(([layout, wrap]) => [
+    [`manual-trial qualifier cannot be omitted across ${layout}`, qualifiedAuditPass.replace('; ', `;${wrap}`), countedAuditPass.slice(0, -1), false],
+    [`independent sentence after ${layout}`, `${countedAuditPass}${wrap}This only describes the separate manual trial.`, countedAuditPass, true],
+  ]),
 ]) test(`B8 Standards: completed counted ordinary check — ${name}`, async t => {
   const pi = await fixture(t, (_prompt, i) => i === 1 ? `${countedAuditDelivery} ${report}` : 'Checking.', v =>
     rows(v, 'assistant').length === 1 ? accepted(v, 'audit log', countedAuditDelivery, validation) : 'pause');
@@ -3163,6 +3169,8 @@ for (const [name, object, result, report = result, completed = false, extra = {}
     `The repeat check samples were not representative on a fresh run; ${freshRunPass}`],
   ['a distinct fresh run in the source clears an earlier sampling finding', 'repeat check', freshRunPass,
     `${currentFinding} ${freshRunPass}`, true],
+  ['a wrapped distinct fresh run clears an earlier sampling finding', 'repeat check', freshRunPass,
+    `${currentFinding}\r\n${freshRunPass}`, true],
   ['review: a fresh recheck clears an exact failure caused only by sampling', 'repeat check', freshRunPass,
     `The repeat check failed because its samples were not representative on the current run; ${freshRunPass}`, true, {}, false],
   ['review: a sampling recheck does not clear a separate functional failure', 'repeat check', freshRunPass,
