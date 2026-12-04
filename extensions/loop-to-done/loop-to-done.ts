@@ -2221,16 +2221,18 @@ const currentRunSuffix = String.raw`(?: on (?:(?:the|that) same|the current) run
 const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}${currentRunSuffix}$`, "i");
 const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}${currentRunSuffix}$`, "i");
 const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}${currentRunSuffix}$`, "i");
-const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo) (?:(?:a|the|this|that|our|its) )?(?:acceptance |sample |fixture )?(?:checks?|tests?|validation|verification|runs?)$/i;
+const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo)\b/i;
+const planContinuation = /[,，:：–—()（）]|\b(?:and|but|yet|however|although)\b/i;
 
 function samplingQualityStatement(span: ReportSpan) {
   const statement = correctionBody(span.quote);
-  // A bounded plan to repeat verification does not qualify an already
-  // observed finding. Leave other tails attached (they can change its scope),
-  // and keep the original span for chronology and fresh-run reconciliation.
+  // A separate clause stating an intent to rerun is not a qualification of
+  // the observed finding, regardless of how it refers to the rerun target.
+  // Keep other tails attached and preserve the span for fresh-run reconciliation.
   const parts = proofSpans(span.quote);
-  return parts.length === 2 && /[;；]$/.test(parts[0].quote) && independentRecheckPlan.test(withoutSeparator(parts[1].quote))
-    ? correctionBody(parts[0].quote) : statement;
+  if (parts.length !== 2 || !/[;；]$/.test(parts[0].quote)) return statement;
+  const tail = withoutSeparator(parts[1].quote);
+  return independentRecheckPlan.test(tail) && !planContinuation.test(tail) ? correctionBody(parts[0].quote) : statement;
 }
 
 // An attestation and a prose correction own different facts. Bind negatives
@@ -3602,6 +3604,19 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if (object && !sameExtent(delivered, delivery)) return verify;
       const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
+      if (sample && artifact) {
+        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, { wholeAssertion: true })
+          .find(p => p.start <= validation.start && p.end >= validation.end);
+        if (!whole) return verify;
+        if (!sameExtent(whole, validation)) {
+          // The only partial assertion allowed is an exact sampling finding
+          // followed by a distinct fresh-run result. Reconciliation below
+          // still checks both outcomes and their surrounding report.
+          const [finding, rerun, extra] = proofSpans(whole.quote, false, whole.start);
+          if (!sample.freshRun || !rerun || extra || !sameExtent(rerun, validation)
+            || !samplingFindingRange(finding, artifact, siblings)) return verify;
+        }
+      }
       // A proof can satisfy its requirement without accounting for its whole
       // assertion. Only a full, exact claim can be subtracted from a recheck.
       const owned: ProofCitation[] = [];
