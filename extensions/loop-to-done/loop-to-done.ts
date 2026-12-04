@@ -2142,39 +2142,47 @@ function ordinaryResultConflict(object: string | undefined, text: string, from: 
 const secureProvenanceDenial = /^(?:but\s+)?not\s+(?:through|from|via|over|using)\s+the secure channel$/i;
 const provenanceSource = /\s+(?:by|from|via|through|over|using)\s+/i;
 
-function provenanceCorrection(assertion: string, denial: string) {
-  // The explicit denial supplies the contradiction. The preceding clause
-  // supplies the whole material name, not a substring of a longer object or
-  // a mention in the alternate source. Neither the verb nor source is fixed.
-  if (/[,，]$/.test(denial) || !secureProvenanceDenial.test(withoutSeparator(denial))
-    || !actualStopFact(assertion) || simulatedFact.test(assertion) || prospective.test(assertion)) return;
+function wrongSourceRetrieval(assertion: string) {
+  if (!actualStopFact(assertion) || simulatedFact.test(assertion) || prospective.test(assertion)) return;
   const body = correctionBody(assertion);
-  // More than one possible source boundary could clip a material qualifier.
-  const [clause, source, ...ambiguous] = body.split(provenanceSource);
-  if (ambiguous.length || !source || !singleStopSubject(source)) return;
-  const name = /^(?:I|we)\s+(?:(?:have|had)\s+)?[a-z-]+\s+(.+)$/i.exec(clause)?.[1]
-    ?? /^(.+?)\s+(?:(?:was|were)|(?:has|have|had) been)\s+[a-z-]+$/i.exec(clause)?.[1];
-  if (name && singleStopSubject(name)) return name;
+  // The passive predicate bounds the subject before any method or source.
+  const passive = /^(.+?)\s+(?:was|were|(?:has|have|had) been)\s+(?:retrieved|obtained|received|accessed)(\s+.+)$/i.exec(body);
+  if (passive) {
+    const [, subject, tail] = passive;
+    const source = provenanceSource.exec(tail);
+    if (source?.index === 0 && singleStopSubject(subject) && singleStopSubject(tail.slice(source[0].length))) return subject;
+    return;
+  }
+  const active = /^(?:I|we)\s+(?:(?:have|had)\s+)?(?:retrieved|obtained|received|accessed)\s+(.+)$/i.exec(body);
+  if (!active) return;
+  // With a post-verbal object, multiple splits can clip its qualifier.
+  const [subject, source, ...ambiguous] = active[1].split(provenanceSource);
+  if (!ambiguous.length && singleStopSubject(subject) && source && singleStopSubject(source)) return subject;
 }
 
 function* materialContradictions(text: string) {
   const parts = decisionProse(text).findings("contradiction");
-  let wrapped: ReportSpan[] | undefined;
+  let assertions: ReportSpan[] | undefined;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    const next = parts[i + 1];
-    // Do not infer adjacency through quoted or skipped prose. Across a
-    // line break require the same complete logical assertion as sampling.
-    if (next && /[,，]$/.test(part.quote)
-      && part.quote === text.slice(part.start, part.end) && next.quote === text.slice(next.start, next.end)) {
-      const gap = text.slice(part.end, next.start);
-      const corrected = provenanceCorrection(part.quote, next.quote);
-      if (corrected && (/^[ \t]*$/.test(gap) || (/^[ \t]*\r?\n[ \t]*$/.test(gap)
-        && (wrapped ??= actualSpans(text, "contradiction", undefined, { ...decisionReportOptions, ...logicalAssertion }))
-          .some(span => span.start === part.start && span.end === next.end)))) {
-        yield { quote: text.slice(part.start, next.end), start: part.start, corrected };
-        i++;
-        continue;
+    const denial = parts[i + 1];
+    if (denial && /[,，]$/.test(part.quote) && !/[,，]$/.test(denial.quote)
+      && secureProvenanceDenial.test(withoutSeparator(denial.quote))
+      && part.quote === text.slice(part.start, part.end) && denial.quote === text.slice(denial.start, denial.end)
+      && /^[ \t]*(?:\r?\n[ \t]*)?$/.test(text.slice(part.end, denial.start))) {
+      const corrected = wrongSourceRetrieval(part.quote);
+      if (corrected) {
+        // Both clauses must belong to one logical assertion, but their exact
+        // subspan can end before a separate semicolon clause in that assertion.
+        const scope = (assertions ??= actualSpans(text, "contradiction", undefined, { ...decisionReportOptions, ...logicalAssertion }))
+          .find(span => span.start <= part.start && denial.end <= span.end);
+        const tail = scope && text.slice(denial.end, scope.end).trimStart();
+        if (tail !== undefined && (!tail || (/[;；]$/.test(denial.quote) && !qualifiesStop(tail)
+          && !stopCondition.test(proofSpans(tail, true)[0]?.quote ?? "")))) {
+          yield { quote: text.slice(part.start, denial.end), start: part.start, corrected };
+          i++;
+          continue;
+        }
       }
     }
     yield { ...part, corrected: replyMaterialCorrection(part.quote) };
