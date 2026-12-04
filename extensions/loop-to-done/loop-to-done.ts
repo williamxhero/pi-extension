@@ -2211,6 +2211,7 @@ const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not repr
 const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
 const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(?: on the current run)?$`, "i");
 const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(?: on the current run)?$`, "i");
+const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}$`, "i");
 
 function samplingFindingRange(finding: ReportSpan, artifact: string, siblings: string[]): SourceRange | undefined {
   if (!observed(finding.quote)) return;
@@ -3578,15 +3579,18 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     // judge's check order. Each pair still has to survive its own conflicts.
     const claims = proofs.flatMap(p => p.owned);
     for (const { validation, anchor, object, artifact, contextual, counted, representative, freshRun, outputId } of proofs) {
-      // Automatic runs are invalidated by output ID above. Retain the
-      // consistency checks within a separately required sample-count report.
+      // The finalized output proves the generated result, not that the
+      // samples were representative. Keep the original report's consistency
+      // checks, but don't treat later result failures as failures of this run.
       if (outputId && !counted) continue;
-      const contrary = contraryToCompletion(representative);
-      const reports = outputId ? [row(validation.id, "assistant")!] : branchRows.slice(branchIndex.get(validation.id)!);
+      const reports = branchRows.slice(branchIndex.get(validation.id)!);
       for (const r of reports) {
         if (r.role !== "assistant") continue;
-        if (r.partial) return verify;
         const sameRow = r.id === validation.id;
+        const qualityOnly = !!outputId && !sameRow;
+        if (qualityOnly && !representative) continue;
+        if (r.partial) return verify;
+        const contrary = qualityOnly ? (quote: string) => nonrepresentative.test(quote) : contraryToCompletion(representative);
         const structure: ReportStructure | undefined = sameRow && freshRun ? { actualLabels: [], nonActual: [] } : undefined;
         const findings = actualSpans(r.text, "contradiction", structure).filter(span => {
           const { quote, start, peer } = span;
@@ -3594,6 +3598,15 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
           const namesObject = !!object && subjects.has(object);
           if (exclusive && object && !namesObject) return false;
+          if (qualityOnly) {
+            // Bind the whole quality finding, not a keyword in a report
+            // about another trial. Reuse the sampling recheck's predicates.
+            const statement = correctionBody(quote);
+            const finding = causalSamplingFailure.exec(statement) ?? plainSamplingFinding.exec(statement);
+            return (exclusive && namesObject) || (!!finding && objectText(finding[1]) === artifact)
+              || unnamedSamplingFinding.test(objectText(statement))
+              || failureSubjects(statement, ["样例", "样本"]).length > 0;
+          }
           const context = peer?.quote ?? quote;
           const relevant = namesObject || related(anchor, context) || related(artifact, context)
             || (!!peer && related(object, objectText(context)))

@@ -449,7 +449,7 @@ const acceptanceRun = (quote, overrides = {}) => ({
 const checkCall = (fixture, delivery = '') => ({ check: fixture, delivery });
 const outputRef = (v, requirement) => ({ id: rows(v, 'tool').find(r => r.acceptance?.requirement === requirement.id)?.id, requirement });
 
-for (const [name, result, complete, { copy, follow, badCitation } = {}] of [
+for (const [name, result, complete, { copy, follow, badCitation, samples } = {}] of [
   ['current output', { record: { actual: 'SYNTHETIC-private-actual-value', expected: 'SYNTHETIC-private-actual-value' }, text: 'SYNTHETIC-private-output' }, true],
   ['no output record', {}, false],
   ['wrong output', { record: { actual: 'Fraud Review' } }, false],
@@ -471,20 +471,31 @@ for (const [name, result, complete, { copy, follow, badCitation } = {}] of [
   ['correction names this output', { record: {} }, false, { follow: 'correction' }],
   ['independent manual control does not veto', { record: {} }, true, { follow: 'control' }],
   ['quoted same-output correction is not actual', { record: {} }, true, { follow: 'quote' }],
+  ['representative sample report stands without a correction', { record: {} }, true, { samples: 'representative' }],
+  ['later correction to required representative samples vetoes', { record: {} }, false, { samples: 'representative', follow: 'sample-quality' }],
+  ['quoted sample correction does not veto', { record: {} }, true, { samples: 'representative', follow: 'sample-quote' }],
+  ['separate manual control does not veto a counted pass', { record: {} }, true, { samples: 'representative', follow: 'sample-control' }],
+  ['a manual control does not hide a correction to required samples', { record: {} }, false, { samples: 'representative', follow: 'sample-mixed' }],
+  ['unrequested representativeness does not veto a counted pass', { record: {} }, true, { samples: 'count', follow: 'sample-quality' }],
   ['output predates delivery', { record: {} }, false, { follow: 'early' }],
 ]) test(`#5 check-output approval: ${name}`, async t => {
   const capability = 'automatic invoice routing';
-  const task = `Implement ${capability}.`;
-  const delivery = `Implemented ${capability}.`;
-  const validation = `${capability} tests passed.`;
+  const quantity = samples === 'representative' ? 'two representative samples' : 'two samples';
+  const task = samples ? `Deliver the ${capability}, using ${quantity} to verify the output.` : `Implement ${capability}.`;
+  const delivery = samples ? `Delivered the ${capability}.` : `Implemented ${capability}.`;
+  const validation = samples ? `The ${capability} passed ${quantity}.` : `${capability} tests passed.`;
   const sibling = follow === 'sibling';
   const userPrompt = sibling ? `${task} Deliver audit log.` : task;
   const siblingReport = 'Delivered audit log. Audit log passed its smoke test.';
   let outputId;
   const correction = id => `Correction: acceptance output ${id} is invalid.`;
   const report = `${follow === 'early' ? `${delivery} ` : ''}${validation}${copy ? `\n${routingObservation}\n\n\`${JSON.stringify(acceptanceRun(task))}\`` : ''}${sibling ? ` ${siblingReport}` : ''}`;
+  const sampleCorrection = `The ${capability} used nonrepresentative samples.`;
+  const manualSampleControl = `The ${capability} failed on two samples during a separate manual trial with the route preset. The ${capability} used nonrepresentative samples in that separate manual trial.`;
   const nextReport = () => follow === 'correction' ? correction(outputId) : follow === 'quote' ? `> ${correction(outputId)}`
-    : follow === 'control' ? `${correction('deadbeef')} We manually prefilled the invoice routing. The automatic invoice routing check failed in that separate manual trial.` : '';
+    : follow === 'control' ? `${correction('deadbeef')} We manually prefilled the invoice routing. The automatic invoice routing check failed in that separate manual trial.`
+      : follow === 'sample-quality' ? sampleCorrection : follow === 'sample-quote' ? `> ${sampleCorrection}`
+        : follow === 'sample-control' ? manualSampleControl : follow === 'sample-mixed' ? `${manualSampleControl} ${sampleCorrection}` : '';
   const repeat = ['recheck', 'manual-check'].includes(follow);
   const reportRequest = repeat ? 3 : 2;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? checkCall('primary', follow === 'early' ? '' : delivery)
@@ -513,7 +524,7 @@ for (const [name, result, complete, { copy, follow, badCitation } = {}] of [
     repeat: { record: acceptanceRun(task, follow === 'manual-check' ? { answer: 'set' } : { actual: 'Fraud Review' }) } } });
   await pi.prompt('/loop-to-done');
   await pi.prompt(userPrompt);
-  const continuation = reportRequest + Number(['correction', 'control', 'quote'].includes(follow));
+  const continuation = reportRequest + Number(!!nextReport());
   const observed = await pi.waitFor(() => pi.requests[continuation] ?? pi.notifications().find(n => /已完成/.test(n)), 'delivered verification or completion');
   assert.match(observed, complete ? /已完成/ : /交付与验证/);
   const log = await sessionLog(pi);
