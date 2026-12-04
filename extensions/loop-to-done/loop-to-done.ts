@@ -3604,6 +3604,19 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if (object && !sameExtent(delivered, delivery)) return verify;
       const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
+      if (sample && artifact) {
+        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, { wholeAssertion: true })
+          .find(p => p.start <= validation.start && p.end >= validation.end);
+        if (!whole) return verify;
+        if (!sameExtent(whole, validation)) {
+          // The only partial assertion allowed is an exact sampling finding
+          // followed by a distinct fresh-run result. Reconciliation below
+          // still checks both outcomes and their surrounding report.
+          const [finding, rerun, extra] = proofSpans(whole.quote, false, whole.start);
+          if (!sample.freshRun || !rerun || extra || !sameExtent(rerun, validation)
+            || !samplingFindingRange(finding, artifact, siblings)) return verify;
+        }
+      }
       // A proof can satisfy its requirement without accounting for its whole
       // assertion. Only a full, exact claim can be subtracted from a recheck.
       const owned: ProofCitation[] = [];

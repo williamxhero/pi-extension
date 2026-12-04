@@ -3124,6 +3124,27 @@ test('B8 same-reply sampling findings follow observed result order', async t => 
 
 const exportFinding = 'The Atlas export samples were not representative.';
 const mixedPass = 'The Atlas export passed its smoke test while the Atlas export audit log passed two representative samples on a fresh run.';
+const countedAuditGoal = 'Deliver the audit log, using two representative samples to verify the output.';
+const countedAuditDelivery = 'Delivered the audit log.';
+const countedAuditPass = 'The audit log passed two representative samples.';
+const qualifiedAuditPass = `${countedAuditPass.slice(0, -1)}; this only describes the separate manual trial.`;
+
+for (const [name, report, validation, completed] of [
+  ['exact observed pass', countedAuditPass, countedAuditPass, true],
+  ['manual-trial qualifier cannot be omitted', qualifiedAuditPass, countedAuditPass.slice(0, -1), false],
+]) test(`B8 Standards: completed counted ordinary check — ${name}`, async t => {
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? `${countedAuditDelivery} ${report}` : 'Checking.', v =>
+    rows(v, 'assistant').length === 1 ? accepted(v, 'audit log', countedAuditDelivery, validation) : 'pause');
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(countedAuditGoal);
+  const outcome = await pi.waitFor(() => pi.requests[1] ?? pi.notifications().find(n => /已完成/.test(n)), 'completion or verification');
+  assert.match(outcome, completed ? /已完成/ : /交付与验证/);
+  const log = await sessionLog(pi);
+  assert.deepEqual(log.filter(e => e.customType === 'loop-to-done.state' && ['completed', 'blocked'].includes(e.data.status))
+    .map(e => e.data.status), completed ? ['completed'] : []);
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+});
+
 const currentFinding = 'The repeat check samples were not representative on the current run;';
 const sameRunPass = 'the repeat check passed two representative samples on that same run.';
 const freshRunPass = 'the repeat check passed two representative samples on a fresh run.';
@@ -3708,7 +3729,7 @@ async function assertPublicStop(t, action, { slot, source, quote, stops, sibling
     if (a.length > turns) return JSON.stringify({ action: 'quiet', goal: u.id, evidence: a.at(-1).id });
     const cite = key => claim(actual, key === slot ? quote : evidence[key]);
     const checks = ordinarySibling?.checkAnchor ? [{ requirement: claim(u, ordinarySibling.goal),
-      delivery: claim(actual, ordinarySibling.report[0]), validation: claim(actual, ordinarySibling.report[1]),
+      delivery: claim(actual, ordinarySibling.report[0]), validation: claim(actual, ordinarySibling.validation ?? ordinarySibling.report[1]),
       anchor: ordinarySibling.checkAnchor }] : undefined;
     return JSON.stringify({ action, goal: u.id, requirement: claim(u, replacement ?? goal), anchor, checks,
       ...(replacement ? { replaces: users[0].id } : {}),
@@ -4269,13 +4290,13 @@ for (const action of ['blocked', 'wait-human']) {
 
   test(`B8 Standards: ${action} counted ordinary sibling`, async t => {
     const object = 'audit log';
-    for (const [name, quantity, checked, stops] of [
-      ['validated count settles without a tool result', 'two representative samples', true, true],
-      ['a bare ordinary waiver cannot settle the count', 'two representative samples', false, false],
-      ['a validated check still needs the requested count', 'one representative sample', true, false],
+    for (const [name, result, checked, stops, validation] of [
+      ['validated count settles without a tool result', countedAuditPass, true, true],
+      ['a bare ordinary waiver cannot settle the count', countedAuditPass, false, false],
+      ['a validated check still needs the requested count', 'The audit log passed one representative sample.', true, false],
+      ['manual-trial qualifier cannot be omitted', qualifiedAuditPass, true, false, countedAuditPass.slice(0, -1)],
     ]) await t.test(name, sub => assertPublicStop(sub, action, { stops, ordinarySibling: {
-      goal: `Deliver the ${object}, using two representative samples to verify the output.`,
-      report: [`Delivered the ${object}.`, `The ${object} passed ${quantity}.`],
+      goal: countedAuditGoal, report: [countedAuditDelivery, result], validation,
       checkAnchor: checked ? object : undefined,
     } }));
   });
