@@ -2137,10 +2137,35 @@ function ordinaryResultConflict(object: string | undefined, text: string, from: 
   });
 }
 
+const emailProvenanceCorrection = (quote: string) =>
+  /^(.+?) was retrieved by email[,，]\s*not through the secure channel$/i.exec(correctionBody(quote))?.[1];
+
+function materialContradictions(text: string) {
+  const parts = decisionProse(text).findings("contradiction");
+  const assertions: ProofSpan[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const next = parts[i + 1];
+    // This comma attaches a provenance denial to its subject. Only join
+    // this assertion, never separate claims or gaps in visible prose.
+    if (next && /[,，]$/.test(part.quote) && /^[ \t]*$/.test(text.slice(part.end, next.start))) {
+      const quote = `${part.quote} ${next.quote}`;
+      if (emailProvenanceCorrection(quote)) {
+        assertions.push({ quote, start: part.start, end: next.end });
+        i++;
+        continue;
+      }
+    }
+    assertions.push(part);
+  }
+  return assertions;
+}
+
 // Parse the full subject of every material claim, including corrections.
 function replyMaterialCorrection(quote: string) {
   const statement = correctionBody(quote);
-  return /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass (?:the )?verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
+  return emailProvenanceCorrection(quote)
+    ?? /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass (?:the )?verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
     ?? /^(.+?)(?:验证失败|验证未通过|(?:尚|仍)?未(?:通过验证|验证))$/.exec(statement)?.[1]
     ?? /^(.+?)\s+(?:(?:could|can|was|has) (?:not (?:yet )?|never )(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:actually )?(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
     ?? /^(?:I|we) (?:(?:did|could|can) not|(?:didn|couldn|can)['’]t|cannot|never) (?:actually )?(?:retrieve|obtain|receive|access) (.+?)(?: through the secure channel)?$/i.exec(statement)?.[1]
@@ -2178,7 +2203,7 @@ function secureMaterialProof(retrieval: ProofCitation, verification: ProofCitati
   let preceding: string | undefined = object;
   for (const report of reports) {
     if (report.role !== "assistant") continue;
-    for (const { quote, start } of decisionProse(report.text).findings("contradiction")) {
+    for (const { quote, start } of materialContradictions(report.text)) {
       if ((report.id === retrieval.id && start < retrieval.end) || questioned(quote) || simulatedFact.test(quote)) continue;
       const corrected = replyMaterialCorrection(quote);
       if (materialIdentity(corrected, preceding) === object || prerequisiteState(key, quote) === "missing") return false;
@@ -2197,7 +2222,7 @@ function verifiedReplyMaterial(text: string, object: string) {
   // Pronouns inherit only a preceding material claim. A named backup is
   // neither a veto on the original nor an alias for it in the next clause.
   let preceding: string | undefined = object;
-  for (const { quote, start } of decisionProse(text).findings("contradiction")) {
+  for (const { quote, start } of materialContradictions(text)) {
     if (questioned(quote) || simulatedFact.test(quote)) continue;
     const corrected = replyMaterialCorrection(quote);
     if (materialIdentity(corrected, preceding) === object || prerequisiteState(key, quote) === "missing") return false;
