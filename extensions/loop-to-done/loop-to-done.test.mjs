@@ -1238,6 +1238,9 @@ const boundedProvenanceCases = [
     [`bounded provenance: ${name} denial before an independent clause`, wrappedDenial(atlasMaterial, wrap), false]),
   ['bounded provenance: wrapped backup denial before an independent clause', wrappedDenial(`${atlasMaterial} backup`, '\n'), true],
   ['bounded provenance: paragraph break before the denial', wrappedDenial(atlasMaterial, '\n\n'), true],
+  ['provenance prefix: conditional lead-in', `If the audit is right:\n${wrappedDenial(atlasMaterial, '\n')}`, true],
+  ['provenance prefix: alternate conditional lead-in', `Subject to confirmation by the audit:\r\n${wrappedDenial(atlasMaterial, '\r\n')}`, true],
+  ['provenance prefix: independent earlier sentence', `If the audit is right, the log needs an update.\n${wrappedDenial(atlasMaterial, '\n')}`, false],
 ];
 const provenanceCases = [
   ['active provenance denial', activeCorrection(atlasMaterial), false],

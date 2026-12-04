@@ -2172,12 +2172,15 @@ function* materialContradictions(text: string) {
       && /^[ \t]*(?:\r?\n[ \t]*)?$/.test(text.slice(part.end, denial.start))) {
       const corrected = wrongSourceRetrieval(part.quote);
       if (corrected) {
-        // Both clauses must belong to one logical assertion, but their exact
-        // subspan can end before a separate semicolon clause in that assertion.
+        // Both clauses must belong to one logical assertion. Check framing
+        // before the exact pair as well as any qualifier that follows it.
         const scope = (assertions ??= actualSpans(text, "contradiction", undefined, { ...decisionReportOptions, ...logicalAssertion }))
           .find(span => span.start <= part.start && denial.end <= span.end);
+        const prefix = scope && text.slice(scope.start, part.start).trim();
         const tail = scope && text.slice(denial.end, scope.end).trimStart();
-        if (tail !== undefined && (!tail || (/[;；]$/.test(denial.quote) && !qualifiesStop(tail)
+        if (prefix !== undefined && actualStopFact(prefix) && !hypotheticalFinding.test(prefix)
+          && !simulatedFact.test(prefix) && !prospective.test(prefix)
+          && tail !== undefined && (!tail || (/[;；]$/.test(denial.quote) && !qualifiesStop(tail)
           && !stopCondition.test(proofSpans(tail, true)[0]?.quote ?? "")))) {
           yield { quote: text.slice(part.start, denial.end), start: part.start, corrected };
           i++;
