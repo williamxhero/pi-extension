@@ -2221,16 +2221,18 @@ const currentRunSuffix = String.raw`(?: on (?:(?:the|that) same|the current) run
 const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}${currentRunSuffix}$`, "i");
 const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}${currentRunSuffix}$`, "i");
 const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}${currentRunSuffix}$`, "i");
-const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo) (?:(?:a|the|this|that|our|its) )?(?:acceptance |sample |fixture )?(?:checks?|tests?|validation|verification|runs?)$/i;
+const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo)\b/i;
+const planContinuation = /[,，:：–—()（）]|\b(?:and|but|yet|however|although)\b/i;
 
 function samplingQualityStatement(span: ReportSpan) {
   const statement = correctionBody(span.quote);
-  // A bounded plan to repeat verification does not qualify an already
-  // observed finding. Leave other tails attached (they can change its scope),
-  // and keep the original span for chronology and fresh-run reconciliation.
+  // A separate clause stating an intent to rerun is not a qualification of
+  // the observed finding, regardless of how it refers to the rerun target.
+  // Keep other tails attached and preserve the span for fresh-run reconciliation.
   const parts = proofSpans(span.quote);
-  return parts.length === 2 && /[;；]$/.test(parts[0].quote) && independentRecheckPlan.test(withoutSeparator(parts[1].quote))
-    ? correctionBody(parts[0].quote) : statement;
+  if (parts.length !== 2 || !/[;；]$/.test(parts[0].quote)) return statement;
+  const tail = withoutSeparator(parts[1].quote);
+  return independentRecheckPlan.test(tail) && !planContinuation.test(tail) ? correctionBody(parts[0].quote) : statement;
 }
 
 // An attestation and a prose correction own different facts. Bind negatives
