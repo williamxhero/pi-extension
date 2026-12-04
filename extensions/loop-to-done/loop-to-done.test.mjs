@@ -1226,13 +1226,16 @@ test('#5 B8 change: exact current premise observation, not the historical set of
 const atlasMaterial = 'Atlas signed original';
 const atlasReceipt = `I provided ${atlasMaterial} through the secure channel.`;
 const atlasVerified = `I retrieved ${atlasMaterial} through the secure channel, and ${atlasMaterial} passed verification.`;
+const emailCorrection = subject => `Correction: ${subject} was retrieved by email, not through the secure channel.`;
 for (const [label, result, resumes] of [
   ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
   ['never retrieved exact material', `${atlasVerified} ${atlasMaterial} was never retrieved.`, false],
   ['did not pass exact material', `${atlasVerified} Correction: ${atlasMaterial} did not pass the verification.`, false],
   ['wrong channel', `${atlasVerified} Correction: it did not come from the secure channel.`, false],
   ['not actually retrieved', `${atlasVerified} ${atlasMaterial} was not actually retrieved.`, false],
-  ['email rather than secure channel', `${atlasVerified} ${atlasMaterial} was retrieved by email, not through the secure channel.`, false],
+  ['email rather than secure channel', `${atlasVerified} ${emailCorrection(atlasMaterial)}`, false],
+  ['backup by email rather than secure channel', `${atlasVerified} ${emailCorrection(`${atlasMaterial} backup`)}`, true],
+  ['email correction binds the backup in the next clause', `${atlasVerified} ${emailCorrection(`${atlasMaterial} backup`)} Correction: it failed verification.`, true],
   ['stale receipt cover', atlasVerified, false],
   ['receipt cites a different WAIT', atlasVerified, false],
   ['bound verification correction', `${atlasVerified} Correction: it failed verification.`, false],
@@ -1260,8 +1263,7 @@ for (const [label, result, resumes] of [
       unavailable: claim(latest, unavailable), alternatives: [claim(latest, tried)],
     }));
     if (!v.waiting) return 'pause';
-    const proof = resumes || ['stale receipt cover', 'receipt cites a different WAIT'].includes(label)
-      ? result.match(/I retrieved [^.]+\./)?.[0] : undefined;
+    const proof = result.match(/I retrieved [^.]+\./)?.[0];
     const evidence = receiptVerdict(v, proof, atlasMaterial.toLowerCase());
     if (label === 'stale receipt cover') evidence.cover.splice(1, 1);
     if (label === 'receipt cites a different WAIT') evidence.material.question = { ...evidence.material.question, id: latest.id };
@@ -1289,6 +1291,8 @@ for (const [label, result, resumes] of [
 for (const [label, intervening, resumes] of [
   ['denial of retrieval', `${atlasMaterial} could not be retrieved.`, false],
   ['correction of provenance', 'Correction: it did not come from the secure channel.', false],
+  ['email rather than secure channel', emailCorrection(atlasMaterial), false],
+  ['backup by email rather than secure channel', emailCorrection(`${atlasMaterial} backup`), true],
   ['denial about the backup only', `${atlasMaterial} backup could not be retrieved.`, true],
 ]) test(`#5 B8 repair: secure WAIT with a later ${label}`, async t => {
   const goal = `交付可验证的 ${atlasMaterial}。`;
