@@ -1017,7 +1017,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
         // Keep the heading as context for every bounded finding, including
         // parts after a semicolon. Only the individual parts supply chronology.
         const peer = { quote: content, start: bodyOffset, end: bodyOffset + content.length, line: lineRange };
-        spans.push(...proofSpans(content, false, bodyOffset).map(span => ({ ...span, peer })));
+        spans.push(...statements(content, bodyOffset).map(span => ({ ...span, peer })));
       }
       continue;
     }
@@ -2016,7 +2016,7 @@ function completionRequirements(text: string): (ProofSpan & { compound: boolean 
 // Extract an object only from an explicit delivery or additive item. An
 // attached sampling qualifier stays in the requirement span for acceptance.
 // An ambiguous list cannot be discharged using a shared token.
-function requirementBinding(requirement: string, additiveItem: boolean): { object?: string; checked?: string; verb?: string } | undefined {
+function requirementBinding(requirement: string, additiveItem: boolean): { object?: string; checked?: string; verb?: string; sampled?: true } | undefined {
   const [first, second, ...rest] = withoutSeparator(requirement).replace(additive, "")
     .split(/(?:[,，、]\s*(?:(?:and\b|并(?:且)?)\s*)?|以及|或者|并且|另加|外加|连同|[和与及并]|\s+(?:and|or|as well as|along with|plus|&)\s+)/i)
     .map(p => p.trim());
@@ -2025,7 +2025,7 @@ function requirementBinding(requirement: string, additiveItem: boolean): { objec
   const verb = parsedDeliveryVerb(explicit);
   const object = (explicit || additiveItem) ? objectText(first.slice(explicit?.[0].length ?? 0)) || undefined : undefined;
   if (second === undefined) return { object, verb };
-  if (sampleCheck.test(second)) return sampleCounts(second).length === 1 ? { object, verb } : undefined;
+  if (sampleCheck.test(second)) return sampleCounts(second).length === 1 ? { object, verb, sampled: true } : undefined;
   if (!explicit || !acceptanceVerb.test(second)) return;
   const checked = objectText(second.replace(acceptanceVerb, ""));
   if (checked && (!object || object === checked)) return { object, checked, verb };
@@ -2097,9 +2097,12 @@ function prefilledResult(quote: string) {
   return supplied === undefined ? undefined : objectText(supplied);
 }
 
-// Exact user contract for the confirmed mislabel case, not a classifier for
-// arbitrary automation wording. The judge still classifies other requirements.
-const requiresGeneratedResult = (quote: string) => /^implement automatic invoice routing$/i.test(withoutSeparator(quote));
+// Preserve the declared result scope, independent of the delivery wording.
+// This is not a classifier for other automation (including backups).
+const requiresGeneratedResult = (quote: string) => {
+  const binding = requirementBinding(quote, false);
+  return !questioned(quote) && !!binding?.verb && binding.object === "automatic invoice routing";
+};
 
 // A one-way contradiction check, not an automatic/ordinary classifier.
 // Require a whole result name on both sides: e.g. "automatic invoice routing"
@@ -2212,11 +2215,34 @@ const contraryToCompletion = (representative: boolean) => (s: string) => accepta
   || completionRegression.test(s) || (representative && nonrepresentative.test(s));
 
 const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
-const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not representative|${sampleQuality})`;
+const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not (?:sufficiently )?representative|${sampleQuality})`;
 const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
 const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(?: on the current run)?$`, "i");
 const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(?: on the current run)?$`, "i");
 const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}$`, "i");
+
+// An attestation and a prose correction own different facts. Bind negatives
+// to an actual assertion before examining its predicate: neither a tag
+// question nor a clause qualified by the rest of its assertion is standalone.
+function acceptanceFindings(text: string, structure?: ReportStructure) {
+  const literals = [...text.matchAll(reportLiteral)];
+  return actualSpans(text, "contradiction", structure, { wholeAssertion: true }).filter(p =>
+    !questioned(p.quote) && !stopCondition.test(p.quote) && !hypotheticalFinding.test(p.quote) && !simulatedFact.test(p.quote)
+    && !literals.some(m => m.index <= p.start && p.start < m.index + m[0].length));
+}
+
+function sampleShortfall(statement: string, artifact: string, requested: ReturnType<typeof sampleCounts>) {
+  const negative = /^(.+?) did not pass (\w+ (?:representative )?samples?)(?:[;；] only (\w+ (?:representative )?samples?) passed)?$/i.exec(statement);
+  const limited = /^(.+?) passed only (\w+ (?:representative )?samples?)$/i.exec(statement);
+  const report = negative ?? limited;
+  if (!report || objectText(report[1]) !== artifact) return false;
+  const quantity = sampleCounts(report[2])[0];
+  if (!quantity) return false;
+  const corroboration = negative?.[3] && sampleCounts(negative[3])[0];
+  if (negative?.[3] && (!corroboration || !(Number(corroboration.count) < Number(quantity.count)))) return false;
+  return requested.some(req => (!quantity.representative || req.representative)
+    && (negative ? req.count === quantity.count : Number(quantity.count) < Number(req.count)));
+}
 
 function samplingFindingRange(finding: ReportSpan, artifact: string, siblings: string[]): SourceRange | undefined {
   if (!observed(finding.quote)) return;
@@ -2367,6 +2393,7 @@ type StopObligation = {
   kind: "delivery" | "verification" | "retention" | "task" | "unknown";
   object?: string;
   verb?: string;
+  sampled?: true;
   retired?: ProofCitation;
   delivery?: ProofCitation;
   verification?: ProofCitation;
@@ -2398,7 +2425,7 @@ function stopObligations(rows: Row[], humanReplies: Set<string>, excluded: Set<s
       const deferred = future && standaloneDeliveries(row.text.slice(future[0].length));
       if (deferred) {
         for (const object of deferred) {
-          const matches = obligations.filter(p => !p.retired && p.kind === "delivery" && p.object === objectText(object));
+          const matches = obligations.filter(p => !p.retired && p.kind === "delivery" && !p.sampled && p.object === objectText(object));
           if (matches.length === 1) matches[0].retired = whole;
           else if (matches.length > 1) add(whole, "unknown");
         }
@@ -2411,7 +2438,7 @@ function stopObligations(rows: Row[], humanReplies: Set<string>, excluded: Set<s
       const removed = replaces ? replacement?.slice(1).find(Boolean) : canceledDelivery(row.text.trim())
         ?? /^(?:cancel|drop) (.+)$/i.exec(withoutSeparator(row.text.trim()))?.[1];
       if (removed && enforceRetirement) {
-        const matches = obligations.filter(p => !p.retired && p.kind === "delivery" && p.object === objectText(removed));
+        const matches = obligations.filter(p => !p.retired && p.kind === "delivery" && !p.sampled && p.object === objectText(removed));
         if (matches.length === 1) matches[0].retired = whole;
         else { add(whole, "unknown"); continue; }
         if (!replaces) continue;
@@ -2441,6 +2468,13 @@ function stopObligations(rows: Row[], humanReplies: Set<string>, excluded: Set<s
         }
         const kind = firstKind ?? (p.compound && additive.test(quote) ? "delivery" : undefined);
         if (!kind) { add(source, "unknown"); continue; }
+        // A recognized check on this exact output stays with its delivery.
+        // Only the full acceptance proof can settle the attached sample check.
+        const binding = kind === "delivery" && requirementBinding(body.replace(freshGoalPrefix, "").trimStart(), p.compound);
+        if (binding && binding.sampled && binding.object && cleanObject(binding.object)) {
+          obligations.push({ source, kind, object: binding.object, verb: binding.verb, sampled: true });
+          continue;
+        }
         const pieces = first.split(coordination);
         // A repeated explicit verb starts another obligation; a bare
         // coordinated object inherits the first verb, not the preceding object.
@@ -3451,7 +3485,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
   const outputsByRequirement = new Map([...checkOutputs].map(([id, output]) => [outputKey(output.requirement), { id, equal: output.equal }]));
   const latestOutput = (requirement: Citation) => outputsByRequirement.get(outputKey(requirement));
   const canBeOrdinary = (source: Citation) => !requiresGeneratedResult(activeQuoteFor(source.id, source.quote)) && !latestOutput(source);
-  const ordinary = ({ source, object, delivery }: StopObligation) => !!currentWindow && canBeOrdinary(source) && Array.isArray(v.ordinary)
+  const ordinary = ({ source, object, delivery, sampled }: StopObligation) => !sampled && !!currentWindow && canBeOrdinary(source) && Array.isArray(v.ordinary)
     && v.ordinary.some(ref => sameCitation(ref, source) && currentWindow.cite(ref, "user"))
     && resultClear(object, delivery ?? source);
   const settled = scoped ? scope.settled : new Set<string>();
@@ -3545,7 +3579,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         // Manual trials of the same capability need not be this run.
         const corrections = new Set([`Correction: acceptance output ${id} is invalid`, `更正：验收输出 ${id} 无效`]);
         if (branchRows.slice(branchIndex.get(id)! + 1).some(r => (r.role === "user" || r.role === "assistant")
-          && decisionProse(r.text).findings("contradiction").some(p => !questioned(p.quote) && corrections.has(withoutSeparator(p.quote))))) return verify;
+          && acceptanceFindings(r.text).some(p => corrections.has(withoutSeparator(p.quote))))) return verify;
         outputId = id;
       }
       if (scoped && settled.has(requirement.id) && !before(validation.id, scope.goal)) return verify;
@@ -3592,51 +3626,47 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     // judge's check order. Each pair still has to survive its own conflicts.
     const claims = proofs.flatMap(p => p.owned);
     for (const { requirement, validation, anchor, object, artifact, contextual, counted, representative, freshRun, outputId } of proofs) {
-      // The finalized output proves the generated result, not that the
-      // samples were representative. Keep the original report's consistency
-      // checks, but don't treat later result failures as failures of this run.
       const requested = outputId && counted ? sampleCounts(requirement.quote) : [];
       const reports = branchRows.slice(branchIndex.get(validation.id)!);
       for (const r of reports) {
         if (r.role !== "assistant") continue;
         const sameRow = r.id === validation.id;
-        if (outputId && sameRow && !counted) continue;
-        const beyondResult = !!outputId && !sameRow;
         if (r.partial) {
-          if (!beyondResult || representative) return verify;
+          if (!outputId || sameRow || representative) return verify;
           continue;
         }
-        const contrary = beyondResult ? (quote: string) => representative && nonrepresentative.test(quote) : contraryToCompletion(representative);
         const structure: ReportStructure | undefined = sameRow && freshRun ? { actualLabels: [], nonActual: [] } : undefined;
+        if (outputId) {
+          // Finalized output owns only the result comparison. The prose still
+          // owns delivery and requested sampling, including in the cited row.
+          const conflicts = acceptanceFindings(r.text, structure).filter(span => {
+            const statement = correctionBody(span.quote);
+            const retracted = missingDeliveryObject(statement);
+            if (object && retracted === object && /(?:delivered|交付)$/i.test(statement)) return true;
+            if (artifact && sampleShortfall(statement, artifact, requested)) return true;
+            const quality = representative && nonrepresentative.test(statement);
+            if (quality) {
+              const finding = causalSamplingFailure.exec(statement) ?? plainSamplingFinding.exec(statement);
+              if (finding) return objectText(finding[1]) === artifact;
+              if (unnamedSamplingFinding.test(objectText(statement)) || failureSubjects(statement, ["样例", "样本"]).length) return true;
+            }
+            // A bare finding about this exact object can contradict a counted
+            // report in the same row. Later result failures need an output ID.
+            const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contraryToCompletion(representative));
+            return (quality || (sameRow && counted && acceptanceFailure.test(statement)))
+              && exclusive && !!object && subjects.has(object);
+          });
+          if (conflicts.length && !(structure && artifact && representative && conflicts.every(f => nonrepresentative.test(f.quote))
+            && accountsForSamplingRecheck(r.text, structure, validation, conflicts, artifact, siblings, claims.filter(c => c.id === r.id)))) return verify;
+          continue;
+        }
+        const contrary = contraryToCompletion(representative);
         const findings = actualSpans(r.text, "contradiction", structure).filter(span => {
           const { quote, start, peer } = span;
-          if (beyondResult) {
-            if (questioned(quote)) return false;
-            const statement = correctionBody(quote);
-            // The result record cannot prove delivery or how many samples
-            // passed. Match the whole subject and predicate, not a prefix
-            // that could describe a separate trial of the same capability.
-            const retracted = /^(.+?) was not delivered$/i.exec(statement);
-            if (object && retracted && objectText(retracted[1]) === object) return true;
-            const shortfall = requested.length && /^(.+?) did not pass (\w+ (?:representative )?samples?)$/i.exec(statement);
-            if (artifact && shortfall && objectText(shortfall[1]) === artifact
-              && requested.some(req => req.count === sampleCounts(shortfall[2])[0]?.count)) return true;
-            const insufficient = representative && /^(.+?)(?:['’]s)? samples? (?:was|were) not sufficiently representative$/i.exec(statement);
-            if (artifact && insufficient && objectText(insufficient[1]) === artifact) return true;
-          }
           if (!contrary(quote)) return false;
           const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
           const namesObject = !!object && subjects.has(object);
           if (exclusive && object && !namesObject) return false;
-          if (beyondResult) {
-            // Bind the whole quality finding, not a keyword in a report
-            // about another trial. Reuse the sampling recheck's predicates.
-            const statement = correctionBody(quote);
-            const finding = causalSamplingFailure.exec(statement) ?? plainSamplingFinding.exec(statement);
-            return (exclusive && namesObject) || (!!finding && objectText(finding[1]) === artifact)
-              || unnamedSamplingFinding.test(objectText(statement))
-              || failureSubjects(statement, ["样例", "样本"]).length > 0;
-          }
           const context = peer?.quote ?? quote;
           const relevant = namesObject || related(anchor, context) || related(artifact, context)
             || (!!peer && related(object, objectText(context)))
