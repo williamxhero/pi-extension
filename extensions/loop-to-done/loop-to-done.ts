@@ -829,10 +829,25 @@ function observed(quote: string) {
 }
 
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
-  options?: { allowActualLabelAfterFence?: boolean; resumeVetoAfterFence?: boolean; permissionOpaque?: SourceRange[]; boundedNonProse?: SourceRange[]; wholeAssertion?: boolean }): ReportSpan[] {
+  options?: { allowActualLabelAfterFence?: boolean; resumeVetoAfterFence?: boolean; permissionOpaque?: SourceRange[]; boundedNonProse?: SourceRange[]; wholeAssertion?: boolean; softWrap?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
   const { permissionOpaque, boundedNonProse } = options ?? {};
   const statements = (s: string, start: number) => proofSpans(s, false, start, options?.wholeAssertion);
+  let wrapTail: ReportSpan | undefined;
+  const addProse = (s: string, start: number, continues: boolean) => {
+    const parts = statements(s, start);
+    const first = parts[0];
+    // A single layout break inside actual prose is not a sentence separator.
+    // Keep original offsets and do not join through skipped text or blocks.
+    if (options?.softWrap && continues && first && wrapTail && spans.at(-1) === wrapTail
+      && !/[。！？.!?]$/.test(wrapTail.quote) && /^[ \t]*\r?\n[ \t]*$/.test(text.slice(wrapTail.end, first.start))) {
+      first.start = wrapTail.start;
+      first.quote = text.slice(first.start, first.end);
+      spans.pop();
+    }
+    spans.push(...parts);
+    wrapTail = parts.at(-1);
+  };
   let report: "actual" | "expected" | "mixed" = "actual";
   let expectedLevel: number | undefined;
   let example: { level?: number; next?: "fence" | "actual" } | undefined;
@@ -1004,7 +1019,7 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
         structure?.actualLabels.push(label?.[2]
           ? { start: offset, end: bodyOffset + content.length - label[2].length } : lineRange);
       }
-      if (label?.[2]) addSuffix(label[2]);
+      if (label?.[2]) addProse(label[2], bodyOffset + content.length - label[2].length, false);
       continue;
     }
     // A peer (or parent) can end the latest non-actual scope without
@@ -1043,7 +1058,12 @@ function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", st
     }
     if (report === "expected") structure?.nonActual.push(lineRange);
     if (report === "actual" || (report === "mixed" && mode === "contradiction")) {
-      spans.push(...statements(line, offset));
+      if (heading || rule) {
+        spans.push(...statements(line, offset));
+        wrapTail = undefined;
+      } else {
+        addProse(line, offset, !prefix && !item);
+      }
     }
   }
   return spans;
@@ -2223,16 +2243,17 @@ const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${
 const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}${currentRunSuffix}$`, "i");
 const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo)\b/i;
 const planContinuation = /[,，:：–—()（）]|\b(?:and|but|yet|however|although)\b/i;
+const planQualifiesFinding = /\bbecause\s+(?:the|that|this)\s+finding\s+was\s+from\s+(?:a|the|that)\s+separate\s+manual\s+trial$/i;
 
 function samplingQualityStatement(span: ReportSpan) {
   const statement = correctionBody(span.quote);
-  // A separate clause stating an intent to rerun is not a qualification of
-  // the observed finding, regardless of how it refers to the rerun target.
-  // Keep other tails attached and preserve the span for fresh-run reconciliation.
+  // A plain intent to rerun does not qualify the observed finding. Keep the
+  // tail when the plan itself explicitly places that finding in another trial.
   const parts = proofSpans(span.quote);
   if (parts.length !== 2 || !/[;；]$/.test(parts[0].quote)) return statement;
   const tail = withoutSeparator(parts[1].quote);
-  return independentRecheckPlan.test(tail) && !planContinuation.test(tail) ? correctionBody(parts[0].quote) : statement;
+  return independentRecheckPlan.test(tail) && !planContinuation.test(tail) && !planQualifiesFinding.test(tail)
+    ? correctionBody(parts[0].quote) : statement;
 }
 
 // An attestation and a prose correction own different facts. Bind negatives
@@ -3605,7 +3626,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
       if (sample && artifact) {
-        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, { wholeAssertion: true })
+        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, { wholeAssertion: true, softWrap: true })
           .find(p => p.start <= validation.start && p.end >= validation.end);
         if (!whole) return verify;
         if (!sameExtent(whole, validation)) {
@@ -3614,7 +3635,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           // still checks both outcomes and their surrounding report.
           const [finding, rerun, extra] = proofSpans(whole.quote, false, whole.start);
           if (!sample.freshRun || !rerun || extra || !sameExtent(rerun, validation)
-            || !samplingFindingRange(finding, artifact, siblings)) return verify;
+            || !/[;；]$/.test(finding.quote) || !samplingFindingRange(finding, artifact, siblings)) return verify;
         }
       }
       // A proof can satisfy its requirement without accounting for its whole
