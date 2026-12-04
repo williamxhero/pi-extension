@@ -29,7 +29,7 @@ verify：依据不完整、用户指令可能冲突或仅需核实目标与边�
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
 每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。由你判断适用性；定时／自动运行本身不是判断。普通需求用 ordinary，不给 observation。要求按通常输入推导结果时，必须有该项完整要求对应的实际验收工具输出：交付之后、验收报告之前的 tool 记录带 acceptance:{requirement:<用户记录 id>,signal:"unset-answer-equal"}，才可以给 automatic-verified、subject（与该 check 的 anchor 逐字一致）及 observation:{id,requirement}（工具记录 id、同一个完整用户引文 {id,quote}）。同一 user id 可含多项要求，不可跨项借用；程序在本地核对完整原引文。信号只表示该工具报告未预填答案且实际值等于独立预期，不证明测试或预期本身正确。不得编造事实、用助手转述代替记录或用 ordinary 绕过验收。没有可用记录、错配、同一输出已更正或适用性不清时应 verify，不等待用户、不报完成。独立新任务之前看似已结的交付，不论普通或自动判断，仍须在 completed、blocked、wait-human 的 checks 中逐项给出新任务前的交付、验收和所需实测，不能用 ordinary 列表略过。只对其余已有普通验收的非目标义务，blocked 和 wait-human 可用 ordinary:[{id,quote},...] 引用用户要求并给 cover。
-当前范围内若一项交付尚需人工协助或确实硬阻塞，但另一项要求的自动判断已经验收，在 wait-human 或 blocked 的 checks 中为已验收的那一项提供同样的交付、验收和工具输出引用；不要用 ordinary 略过，也不要把尚未交付的目标放进 checks。
+当前范围内若一项交付尚需人工协助或确实硬阻塞，在 wait-human 或 blocked 的 checks 中为已交付并验收的其他要求提供同样的证明（包括指定样例数量的普通要求）。仅适用自动判断时才引用工具输出；不要用 ordinary 略过自动判断验收，也不要把尚未交付的目标放进 checks。
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（必要前提；实际报告还必须明确同一个具体前提当前缺失，不可用同一任务下另一前提的缺失代替）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。分句引文不得省略会改变其含义的前提或限定，包括跨行的续句。末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
 wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户明确取消或替换所等交付时，不把它当成审批；对替换任务按普通规则判断，给新 goal 和 replaces（旧目标 id）。其他回应返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。回执不是收到或验证的证据。安全渠道回执欲解除 WAIT 时，cover 从 waiting.question.id 开始直到现在；给 material:{kind:"secure-verified",subject,question,retrieval,verification}，subject 是所问材料名（小写、去首部冠词、合并空白），question 是现有 WAIT 的原引文。retrieval 与 verification 各引用 {id,quote} 的完整 assistant 原句，可是同一完整句；须是本次回复之后通过指定安全渠道实际取得且同一材料确实验证通过，验证来自最新 assistant。覆盖并解决所有中间及后续矛盾、更正、未核实和不同渠道报告；不确定就不解除。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
@@ -2217,9 +2217,21 @@ const contraryToCompletion = (representative: boolean) => (s: string) => accepta
 const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
 const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not (?:sufficiently )?representative|${sampleQuality})`;
 const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
-const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(?: on the current run)?$`, "i");
-const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(?: on the current run)?$`, "i");
-const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}$`, "i");
+const currentRunSuffix = String.raw`(?: on (?:(?:the|that) same|the current) run)?`;
+const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}${currentRunSuffix}$`, "i");
+const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}${currentRunSuffix}$`, "i");
+const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}${currentRunSuffix}$`, "i");
+const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo) (?:(?:a|the|this|that|our|its) )?(?:acceptance |sample |fixture )?(?:checks?|tests?|validation|verification|runs?)$/i;
+
+function samplingQualityStatement(span: ReportSpan) {
+  const statement = correctionBody(span.quote);
+  // A bounded plan to repeat verification does not qualify an already
+  // observed finding. Leave other tails attached (they can change its scope),
+  // and keep the original span for chronology and fresh-run reconciliation.
+  const parts = proofSpans(span.quote);
+  return parts.length === 2 && /[;；]$/.test(parts[0].quote) && independentRecheckPlan.test(withoutSeparator(parts[1].quote))
+    ? correctionBody(parts[0].quote) : statement;
+}
 
 // An attestation and a prose correction own different facts. Bind negatives
 // to an actual assertion before examining its predicate: neither a tag
@@ -3490,8 +3502,11 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     && resultClear(object, delivery ?? source);
   const settled = scoped ? scope.settled : new Set<string>();
   const suppliedChecks: unknown[] = Array.isArray(v.checks) ? v.checks : [];
-  type CheckedRequirement = { requirement: ProofCitation; object?: string };
-  const validateCompletion = (): Decision | { checked: CheckedRequirement[] } => {
+  type CheckedRequirement = {
+    requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; outputId?: string; object?: string;
+  };
+  // Both terminal paths consume the same fully validated requirement proofs.
+  const validateCompletion = (): { checked: CheckedRequirement[] } | typeof verify => {
     const priorRequirements: (ProofCitation & { compound: boolean })[] = [];
     for (const id of settled) {
       const source = row(id, "user");
@@ -3515,11 +3530,10 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const siblings = [...requirements.values()].flatMap(r => r.binding?.object ?? []);
     const covered = new Set<string>();
     const used: ProofCitation[] = [];
-    const proofs: {
-      requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; outputId?: string; anchor: string;
-      object?: string; artifact?: string; contextual: boolean; counted: boolean; representative: boolean; freshRun: boolean;
+    const proofs: (CheckedRequirement & {
+      anchor: string; artifact?: string; contextual: boolean; counted: boolean; representative: boolean; freshRun: boolean;
       owned: ProofCitation[];
-    }[] = [];
+    })[] = [];
     for (const check of suppliedChecks) {
       if (!isRecord(check)) return verify;
       const requirement = citeProof(check.requirement, "user");
@@ -3646,9 +3660,10 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
             if (artifact && sampleShortfall(statement, artifact, requested)) return true;
             const quality = representative && nonrepresentative.test(statement);
             if (quality) {
-              const finding = causalSamplingFailure.exec(statement) ?? plainSamplingFinding.exec(statement);
+              const qualityStatement = samplingQualityStatement(span);
+              const finding = causalSamplingFailure.exec(qualityStatement) ?? plainSamplingFinding.exec(qualityStatement);
               if (finding) return objectText(finding[1]) === artifact;
-              if (unnamedSamplingFinding.test(objectText(statement)) || failureSubjects(statement, ["样例", "样本"]).length) return true;
+              if (unnamedSamplingFinding.test(objectText(qualityStatement)) || failureSubjects(qualityStatement, ["样例", "样本"]).length) return true;
             }
             // A bare finding about this exact object can contradict a counted
             // report in the same row. Later result failures need an output ID.
@@ -3679,14 +3694,14 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           && accountsForSamplingRecheck(r.text, structure, validation, findings, artifact, siblings, claims.filter(c => c.id === r.id)))) return verify;
       }
     }
-    if (action !== "completed") return { checked: proofs.filter(p => p.outputId) };
-    const links = proofs.map(({ requirement, delivery, validation, outputId }) =>
-      `[${requirement.id} → ${delivery.id} / ${validation.id}]${outputId ? ` 实测：[${outputId}]` : ""}`);
-    return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
+    return { checked: proofs };
   };
   if (action === "completed") {
     const validated = validateCompletion();
-    return "checked" in validated ? verify : validated;
+    if (!("checked" in validated)) return validated;
+    const links = validated.checked.map(({ requirement, delivery, validation, outputId }) =>
+      `[${requirement.id} → ${delivery.id} / ${validation.id}]${outputId ? ` 实测：[${outputId}]` : ""}`);
+    return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
   }
   if (action === "blocked" || action === "wait-human") {
     if (!goal || !acceptsGoal || goal.partial) return verify;
