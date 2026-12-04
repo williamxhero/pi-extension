@@ -1229,6 +1229,16 @@ const atlasVerified = `I retrieved ${atlasMaterial} through the secure channel, 
 const emailCorrection = subject => `Correction: ${subject} was retrieved by email, not through the secure channel.`;
 const activeCorrection = subject => `Correction: I retrieved ${subject} by email, not through the secure channel.`;
 const courierCorrection = `Correction: We received ${atlasMaterial} from a courier, not from the secure channel.`;
+const wrappedDenial = (subject, wrap) => emailCorrection(subject).replace(', ', `,${wrap}`).replace(/\.$/, '; the audit log was updated.');
+const boundedProvenanceCases = [
+  ['bounded provenance: forwarding is not retrieval', `I forwarded ${atlasMaterial} by email, not through the secure channel.`, true],
+  ['bounded provenance: passive retrieval with method and source', emailCorrection(atlasMaterial).replace('by email', 'by email from the archive'), false],
+  ['bounded provenance: passive retrieval of a backup with method and source', emailCorrection(`${atlasMaterial} backup`).replace('by email', 'by email from the archive'), true],
+  ...[['LF', '\n'], ['CRLF', '\r\n']].map(([name, wrap]) =>
+    [`bounded provenance: ${name} denial before an independent clause`, wrappedDenial(atlasMaterial, wrap), false]),
+  ['bounded provenance: wrapped backup denial before an independent clause', wrappedDenial(`${atlasMaterial} backup`, '\n'), true],
+  ['bounded provenance: paragraph break before the denial', wrappedDenial(atlasMaterial, '\n\n'), true],
+];
 const provenanceCases = [
   ['active provenance denial', activeCorrection(atlasMaterial), false],
   ['active provenance denial about the backup', activeCorrection(`${atlasMaterial} backup`), true],
@@ -1242,7 +1252,7 @@ const provenanceCases = [
   ['denial separated by a paragraph break', emailCorrection(atlasMaterial).replace(', ', ',\n\n'), true],
   ['denial in a separate list item', emailCorrection(atlasMaterial).replace(', ', ',\n- '), true],
 ];
-for (const [label, result, resumes] of [
+for (const [label, result, resumes, answer = atlasReceipt] of [
   ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
   ['never retrieved exact material', `${atlasVerified} ${atlasMaterial} was never retrieved.`, false],
   ['did not pass exact material', `${atlasVerified} Correction: ${atlasMaterial} did not pass the verification.`, false],
@@ -1251,7 +1261,9 @@ for (const [label, result, resumes] of [
   ['email rather than secure channel', `${atlasVerified} ${emailCorrection(atlasMaterial)}`, false],
   ['backup by email rather than secure channel', `${atlasVerified} ${emailCorrection(`${atlasMaterial} backup`)}`, true],
   ['email correction binds the backup in the next clause', `${atlasVerified} ${emailCorrection(`${atlasMaterial} backup`)} Correction: it failed verification.`, true],
-  ...provenanceCases.map(([label, correction, resumes]) => [label, `${atlasVerified} ${correction}`, resumes]),
+  ...[...provenanceCases, ...boundedProvenanceCases].map(([label, correction, resumes]) => [label, `${atlasVerified} ${correction}`, resumes]),
+  ...boundedProvenanceCases.map(([label, correction, resumes]) =>
+    [`${label} (in-reply)`, `${atlasMaterial} passed verification. ${correction}`, resumes, `${atlasMaterial}: synthetic fixture`]),
   ['active correction binds the backup in the next clause', `${atlasVerified} ${activeCorrection(`${atlasMaterial} backup`)} Correction: it failed verification.`, true],
   ['quoted active provenance denial', `${atlasVerified}\n> ${activeCorrection(atlasMaterial)}`, true],
   ['conditional active provenance denial', `${atlasVerified} ${activeCorrection(atlasMaterial).slice(0, -1)}, if the audit is right.`, true],
@@ -1295,7 +1307,7 @@ for (const [label, result, resumes] of [
   const waits = async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
   const initial = (await waits()).at(-1).data.waiting;
   assert.ok(initial.proof);
-  await pi.prompt(atlasReceipt);
+  await pi.prompt(answer);
   await pi.waitFor(async () => (await waits()).length === 2, 'recorded receipt judgment');
   const { waiting } = (await waits()).at(-1).data;
   if (resumes) {
@@ -1309,12 +1321,15 @@ for (const [label, result, resumes] of [
   }
 });
 
-for (const [label, intervening, resumes] of [
+for (const [label, intervening, resumes, beforeVerification = ''] of [
   ['denial of retrieval', `${atlasMaterial} could not be retrieved.`, false],
   ['correction of provenance', 'Correction: it did not come from the secure channel.', false],
   ['email rather than secure channel', emailCorrection(atlasMaterial), false],
   ['backup by email rather than secure channel', emailCorrection(`${atlasMaterial} backup`), true],
   ...provenanceCases,
+  ...boundedProvenanceCases,
+  ['bounded provenance: denial starts a separate report', `Correction: ${atlasMaterial} was retrieved by email,`, true,
+    'not through the secure channel; the audit log was updated. '],
   ['denial about the backup only', `${atlasMaterial} backup could not be retrieved.`, true],
 ]) test(`#5 B8 repair: secure WAIT with a later ${label}`, async t => {
   const goal = `交付可验证的 ${atlasMaterial}。`;
@@ -1327,7 +1342,7 @@ for (const [label, intervening, resumes] of [
   // The fixture tool just provides separate assistant records in one reply;
   // the receipt is the only user input after the question.
   const reports = [report, `${report}Can you provide ${atlasMaterial}?`, checkCall('retrieval', retrieval),
-    checkCall('intervening', intervening), verification, '已继续。'];
+    checkCall('intervening', intervening), beforeVerification + verification, '已继续。'];
   const pi = await fixture(t, (_prompt, i) => reports[i - 1], v => {
     const [task, reply] = rows(v, 'user');
     const assistants = rows(v, 'assistant');
