@@ -1227,6 +1227,14 @@ const atlasMaterial = 'Atlas signed original';
 const atlasReceipt = `I provided ${atlasMaterial} through the secure channel.`;
 const atlasVerified = `I retrieved ${atlasMaterial} through the secure channel, and ${atlasMaterial} passed verification.`;
 const emailCorrection = subject => `Correction: ${subject} was retrieved by email, not through the secure channel.`;
+const activeCorrection = subject => `Correction: I retrieved ${subject} by email, not through the secure channel.`;
+const courierCorrection = `Correction: We received ${atlasMaterial} from a courier, not from the secure channel.`;
+const provenanceCases = [
+  ['active provenance denial', activeCorrection(atlasMaterial), false],
+  ['active provenance denial about the backup', activeCorrection(`${atlasMaterial} backup`), true],
+  ['active denial does not clip an object qualifier', activeCorrection(`${atlasMaterial} from the backup archive`), true],
+  ['another verb and source in provenance denial', courierCorrection, false],
+];
 for (const [label, result, resumes] of [
   ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
   ['never retrieved exact material', `${atlasVerified} ${atlasMaterial} was never retrieved.`, false],
@@ -1236,6 +1244,10 @@ for (const [label, result, resumes] of [
   ['email rather than secure channel', `${atlasVerified} ${emailCorrection(atlasMaterial)}`, false],
   ['backup by email rather than secure channel', `${atlasVerified} ${emailCorrection(`${atlasMaterial} backup`)}`, true],
   ['email correction binds the backup in the next clause', `${atlasVerified} ${emailCorrection(`${atlasMaterial} backup`)} Correction: it failed verification.`, true],
+  ...provenanceCases.map(([label, correction, resumes]) => [label, `${atlasVerified} ${correction}`, resumes]),
+  ['active correction binds the backup in the next clause', `${atlasVerified} ${activeCorrection(`${atlasMaterial} backup`)} Correction: it failed verification.`, true],
+  ['quoted active provenance denial', `${atlasVerified}\n> ${activeCorrection(atlasMaterial)}`, true],
+  ['conditional active provenance denial', `${atlasVerified} ${activeCorrection(atlasMaterial).slice(0, -1)}, if the audit is right.`, true],
   ['stale receipt cover', atlasVerified, false],
   ['receipt cites a different WAIT', atlasVerified, false],
   ['bound verification correction', `${atlasVerified} Correction: it failed verification.`, false],
@@ -1274,6 +1286,8 @@ for (const [label, result, resumes] of [
   await pi.prompt(goal);
   await pi.notify('等待用户决定');
   const waits = async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+  const initial = (await waits()).at(-1).data.waiting;
+  assert.ok(initial.proof);
   await pi.prompt(atlasReceipt);
   await pi.waitFor(async () => (await waits()).length === 2, 'recorded receipt judgment');
   const { waiting } = (await waits()).at(-1).data;
@@ -1282,8 +1296,8 @@ for (const [label, result, resumes] of [
     await pi.received(4);
     assert.equal(pi.requests.at(-1), '请继续推进。');
   } else {
-    assert.equal(waiting?.question.quote, `Can you provide ${atlasMaterial}?`, 'contradicted receipt must keep the same WAIT');
-    assert.equal(pi.requests.length, 3);
+    assert.deepEqual(waiting, { ...initial, through: waiting?.through }, 'the original WAIT proof must survive');
+    assert.equal(pi.requests.length, 3, 'no continuation or repeated question');
     pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
   }
 });
@@ -1293,6 +1307,7 @@ for (const [label, intervening, resumes] of [
   ['correction of provenance', 'Correction: it did not come from the secure channel.', false],
   ['email rather than secure channel', emailCorrection(atlasMaterial), false],
   ['backup by email rather than secure channel', emailCorrection(`${atlasMaterial} backup`), true],
+  ...provenanceCases,
   ['denial about the backup only', `${atlasMaterial} backup could not be retrieved.`, true],
 ]) test(`#5 B8 repair: secure WAIT with a later ${label}`, async t => {
   const goal = `交付可验证的 ${atlasMaterial}。`;
