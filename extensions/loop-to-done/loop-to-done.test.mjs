@@ -486,6 +486,10 @@ for (const [name, result, complete, { copy, follow, badCitation, samples, polite
   ['B8 bounded: manual trial does not correct required count', { record: {} }, true, { samples: 'count', follow: 'manual-count' }],
   ['B8 scope: an exclusive lower count retracts the reported pass', { record: {} }, false, { samples: 'count', follow: 'lower-count' }],
   ['B8 scope: semicolon qualification keeps a quality finding in the manual trial', { record: {} }, true, { samples: 'representative', follow: 'semicolon-quality' }],
+  ['B8 Standards: a rerun plan does not undo a quality finding', { record: {} }, false, { samples: 'representative', follow: 'quality-and-plan' }],
+  ['B8 Standards: a same-sentence scope qualifier keeps the finding manual', { record: {} }, true, { samples: 'representative', follow: 'quality-qualified' }],
+  ['B8 Standards: a separate sentence does not rescope a quality finding', { record: {} }, false, { samples: 'representative', follow: 'quality-separate' }],
+  ['B8 Standards: a quality tag question is not a finding', { record: {} }, true, { samples: 'representative', follow: 'quality-tag' }],
   ['B8 bounded: insufficiently representative samples survive output proof', { record: {} }, false, { samples: 'representative', follow: 'insufficient-quality' }],
   ['B8 bounded: manual trial does not correct required quality', { record: {} }, true, { samples: 'representative', follow: 'manual-quality' }],
   ['independent manual control does not veto', { record: {} }, true, { follow: 'control' }],
@@ -518,6 +522,10 @@ for (const [name, result, complete, { copy, follow, badCitation, samples, polite
     'manual-count': `The ${capability} did not pass two samples in that separate manual trial; only one sample passed in that trial.`,
     'lower-count': `The ${capability} passed only one sample.`,
     'semicolon-quality': `The ${capability} used nonrepresentative samples; that was a separate manual trial.`,
+    'quality-and-plan': sampleCorrection.replace(/\.$/, '; we plan to rerun the check.'),
+    'quality-qualified': sampleCorrection.replace(/\.$/, '; this only describes the separate manual trial.'),
+    'quality-separate': `${sampleCorrection} This only describes the separate manual trial.`,
+    'quality-tag': sampleCorrection.replace(/\.$/, ', right?'),
     'insufficient-quality': `The ${capability} samples were not sufficiently representative.`,
     'manual-quality': `The ${capability} samples were not sufficiently representative in that separate manual trial.`,
   };
@@ -3695,7 +3703,10 @@ async function assertPublicStop(t, action, { slot, source, quote, stops, sibling
     const u = users.at(-1), actual = a[turns - 1];
     if (a.length > turns) return JSON.stringify({ action: 'quiet', goal: u.id, evidence: a.at(-1).id });
     const cite = key => claim(actual, key === slot ? quote : evidence[key]);
-    return JSON.stringify({ action, goal: u.id, requirement: claim(u, replacement ?? goal), anchor,
+    const checks = ordinarySibling?.checkAnchor ? [{ requirement: claim(u, ordinarySibling.goal),
+      delivery: claim(actual, ordinarySibling.report[0]), validation: claim(actual, ordinarySibling.report[1]),
+      anchor: ordinarySibling.checkAnchor }] : undefined;
+    return JSON.stringify({ action, goal: u.id, requirement: claim(u, replacement ?? goal), anchor, checks,
       ...(replacement ? { replaces: users[0].id } : {}),
       prerequisite: cite('prerequisite'), unavailable: cite('unavailable'),
       alternatives: [cite('alternative')], exhausted: cite('exhausted'),
@@ -4243,11 +4254,25 @@ for (const action of ['blocked', 'wait-human']) {
   test(`#5 B8 shared stop: ${action} ordinary sibling result`, async t => {
     for (const [name, object, prefill, stops] of [
       ['exact visible contradiction', 'automatic invoice routing', 'We manually prefilled the invoice routing.', false],
-      ['different prefilled input', 'automatic invoice routing', 'We manually prefilled the invoice date.', true],
+      ['different prefilled input does not prove a generated result', 'automatic invoice routing', 'We manually prefilled the invoice date.', false],
+      ['ordinary backup with an unrelated prefilled input', 'automatic routing table backups', 'We manually prefilled the invoice date.', true],
       ['ordinary backup with a related prefilled input', 'automatic routing table backups', 'We manually prefilled the routing table.', true],
     ]) await t.test(name, sub => assertPublicStop(sub, action, { stops, ordinarySibling: {
       goal: `Implement ${object}.`,
       report: [`Implemented ${object}.`, prefill, `${object} tests passed.`],
+    } }));
+  });
+
+  test(`B8 Standards: ${action} counted ordinary sibling`, async t => {
+    const object = 'audit log';
+    for (const [name, quantity, checked, stops] of [
+      ['validated count settles without a tool result', 'two representative samples', true, true],
+      ['a bare ordinary waiver cannot settle the count', 'two representative samples', false, false],
+      ['a validated check still needs the requested count', 'one representative sample', true, false],
+    ]) await t.test(name, sub => assertPublicStop(sub, action, { stops, ordinarySibling: {
+      goal: `Deliver the ${object}, using two representative samples to verify the output.`,
+      report: [`Delivered the ${object}.`, `The ${object} passed ${quantity}.`],
+      checkAnchor: checked ? object : undefined,
     } }));
   });
 
