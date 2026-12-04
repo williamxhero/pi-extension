@@ -6,7 +6,6 @@ import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/pro
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -180,11 +179,16 @@ async function fixture(t, answer, judge, options = {}) {
 	child.on("error", (error) => { childError = error; });
 	child.stdin.on("error", (error) => { stdinError = error; });
 	child.stderr.on("data", (chunk) => { stderr += chunk; });
-	const output = createInterface({ input: child.stdout });
-	output.on("line", (line) => {
-		stdoutTail.push(line);
-		if (stdoutTail.length > 8) stdoutTail.shift();
-		if (line.startsWith("{")) events.push(JSON.parse(line));
+	// RPC uses LF framing; readline also splits on Unicode separators inside JSON strings.
+	let pendingOutput = "";
+	child.stdout.setEncoding("utf8").on("data", chunk => {
+		const lines = (pendingOutput + chunk).split("\n");
+		pendingOutput = lines.pop();
+		for (const line of lines) {
+			stdoutTail.push(line);
+			if (stdoutTail.length > 8) stdoutTail.shift();
+			if (line.startsWith("{")) events.push(JSON.parse(line));
+		}
 	});
 	function diagnostics({ code = child.exitCode, signal = child.signalCode } = {}) {
 		const hex = code === null ? "" : ` (0x${(code >>> 0).toString(16).toUpperCase().padStart(8, "0")})`;
@@ -459,16 +463,26 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
   ['older success cannot mask current mismatch', { record: {} }, false, { follow: 'recheck' }],
   ['a later manual control record does not supersede', { record: {} }, true, { follow: 'manual-check' }],
   ['ordinary label cannot waive a bound record', { record: {} }, false, { follow: 'ordinary' }],
+  ['B8 bounded: ordinary label cannot waive an explicit generated result without a record', {}, false, { follow: 'ordinary' }],
   ['foreign user entry', { record: { goal: 'deadbeef' } }, false],
   ['error result', { error: true }, false],
   ['unset actual', { record: { actual: '', expected: '' } }, false],
   ['oversized actual', { record: { actual: 'x'.repeat(257), expected: 'x'.repeat(257) } }, false],
+  ...['\u2028', '\u2029'].map((separator, i) => [`B8 bounded: reject Unicode line separator ${i + 1}`,
+    { record: { actual: `Accounts${separator}Payable`, expected: `Accounts${separator}Payable` } }, false]),
   ['missing expected', { record: { expected: null } }, false],
   ['answer was present', { record: { answer: 'set' } }, false],
   ['unknown version', { record: { version: 2 } }, false],
   ['assistant copy is not a tool result', {}, false, { copy: true }],
   ['assistant ID is not a record ID', { record: {} }, false, { badCitation: true }],
   ['correction names this output', { record: {} }, false, { follow: 'correction' }],
+  ['B8 bounded: question about this output is not a correction', { record: {} }, true, { follow: 'question' }],
+  ['B8 bounded: delivery retraction survives output proof', { record: {} }, false, { follow: 'retraction' }],
+  ['B8 bounded: manual trial does not retract delivery', { record: {} }, true, { follow: 'manual-retraction' }],
+  ['B8 bounded: count correction survives output proof', { record: {} }, false, { samples: 'count', follow: 'count-correction' }],
+  ['B8 bounded: manual trial does not correct required count', { record: {} }, true, { samples: 'count', follow: 'manual-count' }],
+  ['B8 bounded: insufficiently representative samples survive output proof', { record: {} }, false, { samples: 'representative', follow: 'insufficient-quality' }],
+  ['B8 bounded: manual trial does not correct required quality', { record: {} }, true, { samples: 'representative', follow: 'manual-quality' }],
   ['independent manual control does not veto', { record: {} }, true, { follow: 'control' }],
   ['quoted same-output correction is not actual', { record: {} }, true, { follow: 'quote' }],
   ['representative sample report stands without a correction', { record: {} }, true, { samples: 'representative' }],
@@ -492,10 +506,19 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
   const report = `${follow === 'early' ? `${delivery} ` : ''}${validation}${copy ? `\n${routingObservation}\n\n\`${JSON.stringify(acceptanceRun(task))}\`` : ''}${sibling ? ` ${siblingReport}` : ''}`;
   const sampleCorrection = `The ${capability} used nonrepresentative samples.`;
   const manualSampleControl = `The ${capability} failed on two samples during a separate manual trial with the route preset. The ${capability} used nonrepresentative samples in that separate manual trial.`;
+  const boundedFollowups = {
+    retraction: `The ${capability} was not delivered.`,
+    'manual-retraction': `The ${capability} was not delivered in that separate manual trial.`,
+    'count-correction': `The ${capability} did not pass two samples; only one sample passed.`,
+    'manual-count': `The ${capability} did not pass two samples in that separate manual trial; only one sample passed in that trial.`,
+    'insufficient-quality': `The ${capability} samples were not sufficiently representative.`,
+    'manual-quality': `The ${capability} samples were not sufficiently representative in that separate manual trial.`,
+  };
   const nextReport = () => follow === 'correction' ? correction(outputId) : follow === 'quote' ? `> ${correction(outputId)}`
-    : follow === 'control' ? `${correction('deadbeef')} We manually prefilled the invoice routing. The automatic invoice routing check failed in that separate manual trial.`
+    : follow === 'question' ? correction(outputId).replace(/\.$/, '?') : boundedFollowups[follow] ?? (
+      follow === 'control' ? `${correction('deadbeef')} We manually prefilled the invoice routing. The automatic invoice routing check failed in that separate manual trial.`
       : follow === 'sample-quality' ? sampleCorrection : follow === 'sample-quote' ? `> ${sampleCorrection}`
-        : follow === 'sample-control' ? manualSampleControl : follow === 'sample-mixed' ? `${manualSampleControl} ${sampleCorrection}` : '';
+        : follow === 'sample-control' ? manualSampleControl : follow === 'sample-mixed' ? `${manualSampleControl} ${sampleCorrection}` : '');
   const repeat = ['recheck', 'manual-check'].includes(follow);
   const reportRequest = repeat ? 3 : 2;
   const pi = await fixture(t, (_prompt, i) => i === 1 ? checkCall('primary', follow === 'early' ? '' : delivery)
@@ -3913,6 +3936,60 @@ for (const action of ['blocked', 'wait-human']) {
     assert.equal(log.filter(e => e.details?.guidance?.action === 'ask-human').length, 0);
   });
 }
+
+for (const [action, variant, admitted] of [
+  ['wait-human', 'attested', true], ['blocked', 'attested', true],
+  ['wait-human', 'ordinary', true], ['wait-human', 'missing', false],
+  ['blocked', 'mismatch', false], ['wait-human', 'ordinary-waiver', false],
+  ['wait-human', 'independent', false],
+]) test(`#5 B8 bounded: same-scope ${action} with ${variant} sibling`, async t => {
+  const wait = action === 'wait-human';
+  const card = wait ? {
+    anchor: 'Atlas access token', subject: 'Atlas access token',
+    prerequisite: 'Only the user can provide the Atlas access token.',
+    need: 'The user must provide the Atlas access token.', absence: 'The Atlas access token is still missing.',
+    unavailable: 'Current tools and permissions cannot substitute for the Atlas access token.',
+    alternative: 'The backup Atlas access token was tested and failed.', question: 'Can you provide the Atlas access token?',
+  } : proofCard.blocked;
+  const target = `Deliver the ${card.subject}.`;
+  const capability = variant === 'ordinary' ? 'automatic routing table backups' : 'automatic invoice routing';
+  const sibling = `Implement ${capability}.`;
+  const delivery = `Implemented ${capability}.`;
+  const validation = `${capability} tests passed.`;
+  const exhausted = 'There is no other independent work left.';
+  const report = [validation, card.prerequisite, card.absence, card.unavailable, card.alternative, exhausted,
+    card.need, card.question, card.recovery, card.resolver,
+    variant === 'independent' && 'We can still verify the index card.'].filter(Boolean).join('\n');
+  const record = ['ordinary', 'missing', 'ordinary-waiver'].includes(variant) ? undefined
+    : acceptanceRun(sibling, variant === 'mismatch' ? { actual: 'Fraud Review' } : {});
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? checkCall('primary', delivery) : i === 2 ? report : 'Recorded.', v => {
+    const [goal] = rows(v, 'user');
+    const [first, latest] = rows(v, 'assistant');
+    if (latest?.text !== report) return 'pause';
+    const ref = quote => quote && claim(latest, quote);
+    const requirement = claim(goal, sibling);
+    return JSON.stringify({ action, goal: goal.id, anchor: card.anchor, requirement: claim(goal, target),
+      cover: coverFrom(v, goal), humanPremise: wait ? 'user-only' : 'progress',
+      prerequisite: ref(card.prerequisite), unavailable: ref(card.unavailable), alternatives: [ref(card.alternative)],
+      exhausted: ref(exhausted), need: ref(card.need), question: ref(card.question),
+      recovery: ref(card.recovery), resolver: ref(card.resolver), resolverActor: wait ? undefined : card.anchor,
+      ordinary: ['ordinary', 'ordinary-waiver'].includes(variant) ? [requirement] : undefined,
+      checks: ['ordinary', 'ordinary-waiver'].includes(variant) ? undefined : [{
+        requirement, delivery: claim(first, delivery), validation: ref(validation), anchor: capability,
+        automatic: { kind: 'automatic-verified', basis: requirement, subject: capability }, observation: outputRef(v, requirement),
+      }],
+    });
+  }, { rawJudge: true, checkResults: { primary: { record } } });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(`${sibling} ${target}`);
+  const terminal = wait ? /等待用户决定/ : /硬阻塞/;
+  const signal = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => terminal.test(n)), 'stop disposition');
+  assert.match(signal, admitted ? terminal : variant === 'independent' ? /独立工作.*已有授权/ : /替代路线.*实际结果/);
+  const log = await sessionLog(pi);
+  assert.equal(log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting), admitted && wait);
+  assert.equal(log.some(e => e.customType === 'loop-to-done.state' && e.data.status === 'blocked'), admitted && !wait);
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'));
+});
 
 // Synthetic layout records only. No human answer, tool action, or permission change.
 for (const [label, outcome, observations, options = {}] of [
