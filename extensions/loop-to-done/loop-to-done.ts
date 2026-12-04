@@ -828,6 +828,8 @@ function observed(quote: string) {
     && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel(s.trimStart()));
 }
 
+const logicalAssertion = { wholeAssertion: true, softWrap: true };
+
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
   options?: { allowActualLabelAfterFence?: boolean; resumeVetoAfterFence?: boolean; permissionOpaque?: SourceRange[]; boundedNonProse?: SourceRange[]; wholeAssertion?: boolean; softWrap?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
@@ -2157,15 +2159,19 @@ function provenanceCorrection(assertion: string, denial: string) {
 
 function* materialContradictions(text: string) {
   const parts = decisionProse(text).findings("contradiction");
+  let wrapped: ReportSpan[] | undefined;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     const next = parts[i + 1];
-    // Attach the denial only to the adjacent visible clause on the same
-    // line. Do not infer adjacency through quoted or skipped prose.
-    if (next && /[,，]$/.test(part.quote) && /^[ \t]*$/.test(text.slice(part.end, next.start))
+    // Do not infer adjacency through quoted or skipped prose. Across a
+    // line break require the same complete logical assertion as sampling.
+    if (next && /[,，]$/.test(part.quote)
       && part.quote === text.slice(part.start, part.end) && next.quote === text.slice(next.start, next.end)) {
+      const gap = text.slice(part.end, next.start);
       const corrected = provenanceCorrection(part.quote, next.quote);
-      if (corrected) {
+      if (corrected && (/^[ \t]*$/.test(gap) || (/^[ \t]*\r?\n[ \t]*$/.test(gap)
+        && (wrapped ??= actualSpans(text, "contradiction", undefined, { ...decisionReportOptions, ...logicalAssertion }))
+          .some(span => span.start === part.start && span.end === next.end)))) {
         yield { quote: text.slice(part.start, next.end), start: part.start, corrected };
         i++;
         continue;
@@ -2312,7 +2318,6 @@ const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(
 const planContinuation = /[,，:：–—()（）]|\b(?:and|but|yet|however|although)\b/i;
 const planQualifiesFinding = /\bbecause\s+(?:the|that|this)\s+finding\s+was\s+from\s+(?:a|the|that)\s+separate\s+manual\s+trial$/i;
 const manualTrialQualifier = /^(?:this only describes|(?:this|that|it) was(?: from)?|(?:this|that|the) finding was from|only in) (?:a|the|that) separate manual trial$/i;
-const countedAssertion = { wholeAssertion: true, softWrap: true };
 // Normalize only the matched assertion for predicate checks, never its source range.
 const unfoldedAssertion = (quote: string) => quote.replace(/[ \t]*\r?\n[ \t]*/g, " ");
 
@@ -2337,7 +2342,7 @@ function samplingQualityStatement(statement: string) {
 // question nor a clause qualified by the rest of its assertion is standalone.
 function acceptanceFindings(text: string, structure?: ReportStructure) {
   const literals = [...text.matchAll(reportLiteral)];
-  return actualSpans(text, "contradiction", structure, countedAssertion).filter(p =>
+  return actualSpans(text, "contradiction", structure, logicalAssertion).filter(p =>
     !questioned(p.quote) && !stopCondition.test(p.quote) && !hypotheticalFinding.test(p.quote) && !simulatedFact.test(p.quote)
     && !literals.some(m => m.index <= p.start && p.start < m.index + m[0].length));
 }
@@ -3703,7 +3708,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
       if (sample && artifact) {
-        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, countedAssertion)
+        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, logicalAssertion)
           .find(p => p.start <= validation.start && p.end >= validation.end);
         if (!whole) return verify;
         if (!sameExtent(whole, validation)) {

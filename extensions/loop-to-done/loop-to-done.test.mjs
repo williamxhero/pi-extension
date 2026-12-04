@@ -1234,6 +1234,13 @@ const provenanceCases = [
   ['active provenance denial about the backup', activeCorrection(`${atlasMaterial} backup`), true],
   ['active denial does not clip an object qualifier', activeCorrection(`${atlasMaterial} from the backup archive`), true],
   ['another verb and source in provenance denial', courierCorrection, false],
+  ...[['LF', '\n'], ['CRLF', '\r\n']].flatMap(([lineEnding, wrap]) => [
+    [`soft-wrapped passive provenance denial (${lineEnding})`, emailCorrection(atlasMaterial).replace(', ', `,${wrap}`), false],
+    [`soft-wrapped active provenance denial (${lineEnding})`, activeCorrection(atlasMaterial).replace(', ', `,${wrap}`), false],
+  ]),
+  ['soft-wrapped denial about the backup', emailCorrection(`${atlasMaterial} backup`).replace(', ', ',\n'), true],
+  ['denial separated by a paragraph break', emailCorrection(atlasMaterial).replace(', ', ',\n\n'), true],
+  ['denial in a separate list item', emailCorrection(atlasMaterial).replace(', ', ',\n- '), true],
 ];
 for (const [label, result, resumes] of [
   ['failed retrieval', `${atlasVerified} ${atlasMaterial} could not be retrieved.`, false],
