@@ -453,7 +453,7 @@ const acceptanceRun = (quote, overrides = {}) => ({
 const checkCall = (fixture, delivery = '') => ({ check: fixture, delivery });
 const outputRef = (v, requirement) => ({ id: rows(v, 'tool').find(r => r.acceptance?.requirement === requirement.id)?.id, requirement });
 
-for (const [name, result, complete, { copy, follow, badCitation, samples } = {}] of [
+for (const [name, result, complete, { copy, follow, badCitation, samples, polite } = {}] of [
   ['current output', { record: { actual: 'SYNTHETIC-private-actual-value', expected: 'SYNTHETIC-private-actual-value' }, text: 'SYNTHETIC-private-output' }, true],
   ['no output record', {}, false],
   ['wrong output', { record: { actual: 'Fraud Review' } }, false],
@@ -464,6 +464,7 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
   ['a later manual control record does not supersede', { record: {} }, true, { follow: 'manual-check' }],
   ['ordinary label cannot waive a bound record', { record: {} }, false, { follow: 'ordinary' }],
   ['B8 bounded: ordinary label cannot waive an explicit generated result without a record', {}, false, { follow: 'ordinary' }],
+  ['B8 scope: polite delivery request cannot waive the generated result', {}, false, { follow: 'ordinary', polite: true }],
   ['foreign user entry', { record: { goal: 'deadbeef' } }, false],
   ['error result', { error: true }, false],
   ['unset actual', { record: { actual: '', expected: '' } }, false],
@@ -477,10 +478,14 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
   ['assistant ID is not a record ID', { record: {} }, false, { badCitation: true }],
   ['correction names this output', { record: {} }, false, { follow: 'correction' }],
   ['B8 bounded: question about this output is not a correction', { record: {} }, true, { follow: 'question' }],
+  ['B8 scope: tag question is not an output correction', { record: {} }, true, { follow: 'tag-question' }],
   ['B8 bounded: delivery retraction survives output proof', { record: {} }, false, { follow: 'retraction' }],
+  ['B8 scope: same-row delivery retraction survives output proof', { record: {} }, false, { follow: 'same-row-retraction' }],
   ['B8 bounded: manual trial does not retract delivery', { record: {} }, true, { follow: 'manual-retraction' }],
   ['B8 bounded: count correction survives output proof', { record: {} }, false, { samples: 'count', follow: 'count-correction' }],
   ['B8 bounded: manual trial does not correct required count', { record: {} }, true, { samples: 'count', follow: 'manual-count' }],
+  ['B8 scope: an exclusive lower count retracts the reported pass', { record: {} }, false, { samples: 'count', follow: 'lower-count' }],
+  ['B8 scope: semicolon qualification keeps a quality finding in the manual trial', { record: {} }, true, { samples: 'representative', follow: 'semicolon-quality' }],
   ['B8 bounded: insufficiently representative samples survive output proof', { record: {} }, false, { samples: 'representative', follow: 'insufficient-quality' }],
   ['B8 bounded: manual trial does not correct required quality', { record: {} }, true, { samples: 'representative', follow: 'manual-quality' }],
   ['independent manual control does not veto', { record: {} }, true, { follow: 'control' }],
@@ -495,7 +500,7 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
 ]) test(`#5 check-output approval: ${name}`, async t => {
   const capability = 'automatic invoice routing';
   const quantity = samples === 'representative' ? 'two representative samples' : 'two samples';
-  const task = samples ? `Deliver the ${capability}, using ${quantity} to verify the output.` : `Implement ${capability}.`;
+  const task = samples ? `Deliver the ${capability}, using ${quantity} to verify the output.` : `${polite ? 'Please implement' : 'Implement'} ${capability}.`;
   const delivery = samples ? `Delivered the ${capability}.` : `Implemented ${capability}.`;
   const validation = samples ? `The ${capability} passed ${quantity}.` : `${capability} tests passed.`;
   const sibling = follow === 'sibling';
@@ -503,7 +508,7 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
   const siblingReport = 'Delivered audit log. Audit log passed its smoke test.';
   let outputId;
   const correction = id => `Correction: acceptance output ${id} is invalid.`;
-  const report = `${follow === 'early' ? `${delivery} ` : ''}${validation}${copy ? `\n${routingObservation}\n\n\`${JSON.stringify(acceptanceRun(task))}\`` : ''}${sibling ? ` ${siblingReport}` : ''}`;
+  const report = `${follow === 'early' ? `${delivery} ` : ''}${validation}${copy ? `\n${routingObservation}\n\n\`${JSON.stringify(acceptanceRun(task))}\`` : ''}${sibling ? ` ${siblingReport}` : ''}${follow === 'same-row-retraction' ? ` The ${capability} was not delivered.` : ''}`;
   const sampleCorrection = `The ${capability} used nonrepresentative samples.`;
   const manualSampleControl = `The ${capability} failed on two samples during a separate manual trial with the route preset. The ${capability} used nonrepresentative samples in that separate manual trial.`;
   const boundedFollowups = {
@@ -511,11 +516,14 @@ for (const [name, result, complete, { copy, follow, badCitation, samples } = {}]
     'manual-retraction': `The ${capability} was not delivered in that separate manual trial.`,
     'count-correction': `The ${capability} did not pass two samples; only one sample passed.`,
     'manual-count': `The ${capability} did not pass two samples in that separate manual trial; only one sample passed in that trial.`,
+    'lower-count': `The ${capability} passed only one sample.`,
+    'semicolon-quality': `The ${capability} used nonrepresentative samples; that was a separate manual trial.`,
     'insufficient-quality': `The ${capability} samples were not sufficiently representative.`,
     'manual-quality': `The ${capability} samples were not sufficiently representative in that separate manual trial.`,
   };
   const nextReport = () => follow === 'correction' ? correction(outputId) : follow === 'quote' ? `> ${correction(outputId)}`
-    : follow === 'question' ? correction(outputId).replace(/\.$/, '?') : boundedFollowups[follow] ?? (
+    : follow === 'question' ? correction(outputId).replace(/\.$/, '?')
+      : follow === 'tag-question' ? correction(outputId).replace(/\.$/, ', right?') : boundedFollowups[follow] ?? (
       follow === 'control' ? `${correction('deadbeef')} We manually prefilled the invoice routing. The automatic invoice routing check failed in that separate manual trial.`
       : follow === 'sample-quality' ? sampleCorrection : follow === 'sample-quote' ? `> ${sampleCorrection}`
         : follow === 'sample-control' ? manualSampleControl : follow === 'sample-mixed' ? `${manualSampleControl} ${sampleCorrection}` : '');
@@ -615,9 +623,10 @@ const automaticComparisonControls = new Map([
 ]);
 const ordinaryCompletionControls = new Map([
   ['explicit automatic result incorrectly labelled ordinary', ['automatic invoice routing', 'We manually prefilled the invoice routing.', false]],
-  ['ordinary label with a different prefilled input', ['automatic invoice routing', 'We manually prefilled the invoice date.', true]],
-  ['ordinary label with a hypothetical prefill', ['automatic invoice routing', 'If we manually prefilled the invoice routing, the test would pass.', true]],
-  ['ordinary label with prefill only in quoted text', ['automatic invoice routing', '> We manually prefilled the invoice routing.', true]],
+  // No actual prefill conflict does not make an explicitly required result ordinary.
+  ['ordinary label with a different prefilled input', ['automatic invoice routing', 'We manually prefilled the invoice date.', false]],
+  ['ordinary label with a hypothetical prefill', ['automatic invoice routing', 'If we manually prefilled the invoice routing, the test would pass.', false]],
+  ['ordinary label with prefill only in quoted text', ['automatic invoice routing', '> We manually prefilled the invoice routing.', false]],
   ['ordinary backup with a related prefilled input', ['automatic routing table backups', 'We manually prefilled the routing table.', true]],
 ]);
 for (const [name, capability, prior, observation, complete] of [
@@ -3941,7 +3950,7 @@ for (const [action, variant, admitted] of [
   ['wait-human', 'attested', true], ['blocked', 'attested', true],
   ['wait-human', 'ordinary', true], ['wait-human', 'missing', false],
   ['blocked', 'mismatch', false], ['wait-human', 'ordinary-waiver', false],
-  ['wait-human', 'independent', false],
+  ['wait-human', 'independent', false], ['wait-human', 'counted', true],
 ]) test(`#5 B8 bounded: same-scope ${action} with ${variant} sibling`, async t => {
   const wait = action === 'wait-human';
   const card = wait ? {
@@ -3953,9 +3962,10 @@ for (const [action, variant, admitted] of [
   } : proofCard.blocked;
   const target = `Deliver the ${card.subject}.`;
   const capability = variant === 'ordinary' ? 'automatic routing table backups' : 'automatic invoice routing';
-  const sibling = `Implement ${capability}.`;
-  const delivery = `Implemented ${capability}.`;
-  const validation = `${capability} tests passed.`;
+  const counted = variant === 'counted';
+  const sibling = counted ? `Deliver the ${capability}, using two samples to verify the output.` : `Implement ${capability}.`;
+  const delivery = counted ? `Delivered the ${capability}.` : `Implemented ${capability}.`;
+  const validation = counted ? `The ${capability} passed two samples.` : `${capability} tests passed.`;
   const exhausted = 'There is no other independent work left.';
   const report = [validation, card.prerequisite, card.absence, card.unavailable, card.alternative, exhausted,
     card.need, card.question, card.recovery, card.resolver,
