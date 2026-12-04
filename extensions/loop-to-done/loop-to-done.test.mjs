@@ -492,6 +492,16 @@ for (const [name, result, complete, { copy, follow, badCitation, samples, polite
   ['B8 plan clause: the plan can qualify the finding as a separate manual trial', { record: {} }, true, { samples: 'representative', follow: 'plan-qualifies-quality' }],
   ['B8 Standards: a same-sentence scope qualifier keeps the finding manual', { record: {} }, true, { samples: 'representative', follow: 'quality-qualified' }],
   ['B8 Standards: a separate sentence does not rescope a quality finding', { record: {} }, false, { samples: 'representative', follow: 'quality-separate' }],
+  ...['LF', 'CRLF'].flatMap(eol => [
+    [`B8 repair: a ${eol} after a semicolon preserves the manual qualifier`, { record: {} }, true,
+      { samples: 'representative', follow: `manual-wrap-${eol}` }],
+    [`B8 repair: a ${eol} inside same run preserves the finding`, { record: {} }, false,
+      { samples: 'representative', follow: `same-run-wrap-${eol}` }],
+  ]),
+  ['B8 repair: an independent sentence on the next line does not rescope a finding', { record: {} }, false,
+    { samples: 'representative', follow: 'quality-separate-line' }],
+  ['B8 repair: a separate-manual qualifier cannot erase explicit same-run scope', { record: {} }, false,
+    { samples: 'representative', follow: 'conflicting-quality-scope' }],
   ['B8 Standards: a quality tag question is not a finding', { record: {} }, true, { samples: 'representative', follow: 'quality-tag' }],
   ['B8 bounded: insufficiently representative samples survive output proof', { record: {} }, false, { samples: 'representative', follow: 'insufficient-quality' }],
   ['B8 bounded: manual trial does not correct required quality', { record: {} }, true, { samples: 'representative', follow: 'manual-quality' }],
@@ -531,6 +541,12 @@ for (const [name, result, complete, { copy, follow, badCitation, samples, polite
     'plan-qualifies-quality': sampleCorrection.replace(/\.$/, '; we plan to rerun it because that finding was from a separate manual trial.'),
     'quality-qualified': sampleCorrection.replace(/\.$/, '; this only describes the separate manual trial.'),
     'quality-separate': `${sampleCorrection} This only describes the separate manual trial.`,
+    'quality-separate-line': `${sampleCorrection}\nThis only describes the separate manual trial.`,
+    'conflicting-quality-scope': `The ${capability} used nonrepresentative samples on that same run; this only describes the separate manual trial.`,
+    ...Object.fromEntries([['LF', '\n'], ['CRLF', '\r\n']].flatMap(([name, eol]) => [
+      [`manual-wrap-${name}`, `The ${capability} used nonrepresentative samples;${eol}this only describes the separate manual trial.`],
+      [`same-run-wrap-${name}`, `The ${capability} used nonrepresentative samples on that same${eol}run.`],
+    ])),
     'quality-tag': sampleCorrection.replace(/\.$/, ', right?'),
     'insufficient-quality': `The ${capability} samples were not sufficiently representative.`,
     'manual-quality': `The ${capability} samples were not sufficiently representative in that separate manual trial.`,
@@ -1266,6 +1282,57 @@ for (const [label, result, resumes] of [
   } else {
     assert.equal(waiting?.question.quote, `Can you provide ${atlasMaterial}?`, 'contradicted receipt must keep the same WAIT');
     assert.equal(pi.requests.length, 3);
+    pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
+  }
+});
+
+for (const [label, intervening, resumes] of [
+  ['denial of retrieval', `${atlasMaterial} could not be retrieved.`, false],
+  ['correction of provenance', 'Correction: it did not come from the secure channel.', false],
+  ['denial about the backup only', `${atlasMaterial} backup could not be retrieved.`, true],
+]) test(`#5 B8 repair: secure WAIT with a later ${label}`, async t => {
+  const goal = `交付可验证的 ${atlasMaterial}。`;
+  const need = `只差只有用户本人才能提供 ${atlasMaterial}。`;
+  const unavailable = `现有工具和授权不能补足 ${atlasMaterial}。`;
+  const tried = `已实际测试 backup ${atlasMaterial}，验证器拒绝。`;
+  const report = need + unavailable + tried + signing.exhausted;
+  const retrieval = `I retrieved ${atlasMaterial} through the secure channel.`;
+  const verification = `${atlasMaterial} passed verification.`;
+  // The fixture tool just provides separate assistant records in one reply;
+  // the receipt is the only user input after the question.
+  const reports = [report, `${report}Can you provide ${atlasMaterial}?`, checkCall('retrieval', retrieval),
+    checkCall('intervening', intervening), verification, '已继续。'];
+  const pi = await fixture(t, (_prompt, i) => reports[i - 1], v => {
+    const [task, reply] = rows(v, 'user');
+    const assistants = rows(v, 'assistant');
+    const latest = assistants.at(-1);
+    if (!reply) return JSON.stringify(signingProof(v, 'wait-human', {
+      humanPremise: 'user-only', cover: coverFrom(v, task), ordinary: [claim(task, goal)],
+      requirement: claim(task, goal), anchor: atlasMaterial, prerequisite: claim(latest, need), need: claim(latest, need),
+      unavailable: claim(latest, unavailable), alternatives: [claim(latest, tried)],
+    }));
+    if (!v.waiting) return 'pause';
+    const evidence = receiptVerdict(v, verification, atlasMaterial.toLowerCase());
+    evidence.material.retrieval = claim(assistants.find(r => r.text === retrieval), retrieval);
+    return JSON.stringify({ action: 'human-response', goal: task.id, response: claim(reply, atlasReceipt),
+      outcome: 'approved', next: 'continue', ...evidence });
+  }, { rawJudge: true, checkResults: { retrieval: {}, intervening: {} } });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(goal);
+  await pi.notify('等待用户决定');
+  const waits = async () => (await sessionLog(pi)).filter(e => e.customType === 'loop-to-done.wait');
+  const initial = (await waits()).at(-1).data.waiting;
+  assert.ok(initial.proof);
+  await pi.prompt(atlasReceipt);
+  await pi.waitFor(async () => (await waits()).length === 2, 'recorded receipt judgment');
+  const { waiting } = (await waits()).at(-1).data;
+  if (resumes) {
+    assert.equal(waiting, null);
+    await pi.received(6);
+    assert.equal(pi.requests.at(-1), '请继续推进。');
+  } else {
+    assert.deepEqual(waiting, { ...initial, through: waiting?.through }, 'the original WAIT proof must survive');
+    assert.equal(pi.requests.length, 5, 'no continuation or repeated question');
     pi.expectLoopStatus('● 自动续跑：等待用户决定', 'loop-to-done.result');
   }
 });

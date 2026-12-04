@@ -2142,7 +2142,7 @@ function replyMaterialCorrection(quote: string) {
   const statement = correctionBody(quote);
   return /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass (?:the )?verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
     ?? /^(.+?)(?:验证失败|验证未通过|(?:尚|仍)?未(?:通过验证|验证))$/.exec(statement)?.[1]
-    ?? /^(.+?)\s+(?:(?:could|can|was|has) (?:not (?:yet )?|never )(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
+    ?? /^(.+?)\s+(?:(?:could|can|was|has) (?:not (?:yet )?|never )(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:actually )?(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
     ?? /^(?:I|we) (?:(?:did|could|can) not|(?:didn|couldn|can)['’]t|cannot|never) (?:actually )?(?:retrieve|obtain|receive|access) (.+?)(?: through the secure channel)?$/i.exec(statement)?.[1]
     ?? /^(.+?)\s+(?:(?:did not|didn['’]t|does not|doesn['’]t) come|(?:is|was) not) from the secure channel$/i.exec(statement)?.[1]
     ?? /^(?:我)?(?:未|没有|不能|无法)(?:实际)?(?:从安全渠道)?(?:取得|获取|读取|收到)\s*(.+)$/.exec(statement)?.[1]
@@ -2158,6 +2158,37 @@ function materialIdentity(name: string | undefined, preceding?: string) {
 }
 const verifiedMaterial = (statement: string) => /^(.+?)验证通过$/.exec(statement)?.[1]
   ?? /^(.+?) (?:passed verification|was verified)$/i.exec(statement)?.[1];
+const materialRetrieval = (statement: string) => /^已从安全渠道取得\s*(.+)$/.exec(statement)?.[1]
+  ?? /^(?:I |we )?retrieved (.+?) through the secure channel$/i.exec(statement)?.[1];
+
+function secureMaterialProof(retrieval: ProofCitation, verification: ProofCitation, object: string,
+  reports: Row[]) {
+  if (![retrieval, verification].every(p => currentPrerequisite(p) && !simulatedFact.test(p.quote))) return false;
+  const statement = withoutSeparator(retrieval.quote);
+  if (retrieval.id === verification.id && sameExtent(retrieval, verification)) {
+    const pair = /^([^，,]+)[，,]\s*(?:and\s+)?([^，,]+)$/i.exec(statement);
+    if (!pair || materialIdentity(materialRetrieval(pair[1])) !== object
+      || materialIdentity(verifiedMaterial(pair[2]), object) !== object) return false;
+  } else if (materialIdentity(materialRetrieval(statement)) !== object
+    || materialIdentity(verifiedMaterial(withoutSeparator(verification.quote))) !== object) return false;
+
+  // A newer verification alone cannot repair a denial of the cited retrieval.
+  // Start at that retrieval, not the latest report or the start of the WAIT.
+  const key = { action: "provide" as const, object };
+  let preceding: string | undefined = object;
+  for (const report of reports) {
+    if (report.role !== "assistant") continue;
+    for (const { quote, start } of decisionProse(report.text).findings("contradiction")) {
+      if ((report.id === retrieval.id && start < retrieval.end) || questioned(quote) || simulatedFact.test(quote)) continue;
+      const corrected = replyMaterialCorrection(quote);
+      if (materialIdentity(corrected, preceding) === object || prerequisiteState(key, quote) === "missing") return false;
+      const statement = withoutSeparator(quote).replace(/^and\s+/i, "");
+      preceding = materialIdentity(corrected ?? verifiedMaterial(statement) ?? materialRetrieval(statement), preceding);
+    }
+  }
+  return true;
+}
+
 function verifiedReplyMaterial(text: string, object: string) {
   const proof = stopAssertions(text).findLast(p => currentPrerequisite(p) && !simulatedFact.test(p.quote)
     && materialIdentity(verifiedMaterial(withoutSeparator(p.quote))) === object);
@@ -2237,23 +2268,32 @@ const contraryToCompletion = (representative: boolean) => (s: string) => accepta
 const sampleQuality = String.raw`(?:unrepresentative|non[- ]?representative)`;
 const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not (?:sufficiently )?representative|${sampleQuality})`;
 const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
-const currentRunSuffix = String.raw`(?: on (?:(?:the|that) same|the current) run)?`;
-const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}${currentRunSuffix}$`, "i");
-const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}${currentRunSuffix}$`, "i");
-const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}${currentRunSuffix}$`, "i");
+const currentRun = String.raw` on (?:(?:the|that) same|the current) run`;
+const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(${currentRun})?$`, "i");
+const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(${currentRun})?$`, "i");
+const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}(${currentRun})?$`, "i");
 const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(?:s)? to|intend(?:s)? to) (?:rerun|repeat|redo)\b/i;
 const planContinuation = /[,，:：–—()（）]|\b(?:and|but|yet|however|although)\b/i;
 const planQualifiesFinding = /\bbecause\s+(?:the|that|this)\s+finding\s+was\s+from\s+(?:a|the|that)\s+separate\s+manual\s+trial$/i;
+const manualTrialQualifier = /^(?:this only describes|(?:this|that|it) was(?: from)?|(?:this|that|the) finding was from|only in) (?:a|the|that) separate manual trial$/i;
+const countedAssertion = { wholeAssertion: true, softWrap: true };
+// Normalize only the matched assertion for predicate checks, never its source range.
+const unfoldedAssertion = (quote: string) => quote.replace(/[ \t]*\r?\n[ \t]*/g, " ");
 
-function samplingQualityStatement(span: ReportSpan) {
-  const statement = correctionBody(span.quote);
-  // A plain intent to rerun does not qualify the observed finding. Keep the
-  // tail when the plan itself explicitly places that finding in another trial.
-  const parts = proofSpans(span.quote);
-  if (parts.length !== 2 || !/[;；]$/.test(parts[0].quote)) return statement;
+function samplingQualityStatement(statement: string) {
+  const parts = proofSpans(statement, true);
+  if (parts.length < 2) return statement;
+  const first = withoutSeparator(parts[0].quote);
   const tail = withoutSeparator(parts[1].quote);
-  return independentRecheckPlan.test(tail) && !planContinuation.test(tail) && !planQualifiesFinding.test(tail)
-    ? correctionBody(parts[0].quote) : statement;
+  const explicitRun = (causalSamplingFailure.exec(first) ?? plainSamplingFinding.exec(first))?.[2]
+    ?? unnamedSamplingFinding.exec(first)?.[1];
+  // A qualifier can scope an unqualified observation to a separate trial;
+  // it cannot erase an observation that explicitly names the same run.
+  if (explicitRun && (manualTrialQualifier.test(correctionBody(tail)) || planQualifiesFinding.test(tail))) return first;
+  // Plain rerun intent does not qualify the finding; a plan that explains
+  // which trial the finding came from does.
+  return parts.length === 2 && /[;；]$/.test(parts[0].quote) && independentRecheckPlan.test(tail)
+    && !planContinuation.test(tail) && !planQualifiesFinding.test(tail) ? first : statement;
 }
 
 // An attestation and a prose correction own different facts. Bind negatives
@@ -2261,7 +2301,7 @@ function samplingQualityStatement(span: ReportSpan) {
 // question nor a clause qualified by the rest of its assertion is standalone.
 function acceptanceFindings(text: string, structure?: ReportStructure) {
   const literals = [...text.matchAll(reportLiteral)];
-  return actualSpans(text, "contradiction", structure, { wholeAssertion: true }).filter(p =>
+  return actualSpans(text, "contradiction", structure, countedAssertion).filter(p =>
     !questioned(p.quote) && !stopCondition.test(p.quote) && !hypotheticalFinding.test(p.quote) && !simulatedFact.test(p.quote)
     && !literals.some(m => m.index <= p.start && p.start < m.index + m[0].length));
 }
@@ -3108,7 +3148,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         const verification = window.cite(material.verification, "assistant");
         if (!retrieval || !verification || !before(lastUser.id, retrieval.id) || verification.id !== latest.id
           || !(retrieval.id === verification.id ? sameExtent(retrieval, verification) || retrieval.end <= verification.start
-            : before(retrieval.id, verification.id))) return settled;
+            : before(retrieval.id, verification.id))
+          || !secureMaterialProof(retrieval, verification, object, branchRows.slice(branchIndex.get(retrieval.id)!))) return settled;
       } else {
         // Keep the existing in-reply material gate separate from the new
         // out-of-band release. A receipt is not a submission or approval.
@@ -3616,7 +3657,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
         // Manual trials of the same capability need not be this run.
         const corrections = new Set([`Correction: acceptance output ${id} is invalid`, `更正：验收输出 ${id} 无效`]);
         if (branchRows.slice(branchIndex.get(id)! + 1).some(r => (r.role === "user" || r.role === "assistant")
-          && acceptanceFindings(r.text).some(p => corrections.has(withoutSeparator(p.quote))))) return verify;
+          && acceptanceFindings(r.text).some(p => corrections.has(withoutSeparator(unfoldedAssertion(p.quote)))))) return verify;
         outputId = id;
       }
       if (scoped && settled.has(requirement.id) && !before(validation.id, scope.goal)) return verify;
@@ -3626,7 +3667,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
       if (sample && artifact) {
-        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, { wholeAssertion: true, softWrap: true })
+        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, countedAssertion)
           .find(p => p.start <= validation.start && p.end >= validation.end);
         if (!whole) return verify;
         if (!sameExtent(whole, validation)) {
@@ -3690,13 +3731,13 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           // Finalized output owns only the result comparison. The prose still
           // owns delivery and requested sampling, including in the cited row.
           const conflicts = acceptanceFindings(r.text, structure).filter(span => {
-            const statement = correctionBody(span.quote);
+            const statement = correctionBody(unfoldedAssertion(span.quote));
             const retracted = missingDeliveryObject(statement);
             if (object && retracted === object && /(?:delivered|交付)$/i.test(statement)) return true;
             if (artifact && sampleShortfall(statement, artifact, requested)) return true;
             const quality = representative && nonrepresentative.test(statement);
             if (quality) {
-              const qualityStatement = samplingQualityStatement(span);
+              const qualityStatement = samplingQualityStatement(statement);
               const finding = causalSamplingFailure.exec(qualityStatement) ?? plainSamplingFinding.exec(qualityStatement);
               if (finding) return objectText(finding[1]) === artifact;
               if (unnamedSamplingFinding.test(objectText(qualityStatement)) || failureSubjects(qualityStatement, ["样例", "样本"]).length) return true;
