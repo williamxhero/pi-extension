@@ -828,6 +828,8 @@ function observed(quote: string) {
     && !/(?:^|[，,])\s*预期/.test(quote) && !quote.split(/[，,]/).some(s => predictionLabel(s.trimStart()));
 }
 
+const logicalAssertion = { wholeAssertion: true, softWrap: true };
+
 function actualSpans(text: string, mode: "proof" | "contradiction" = "proof", structure?: ReportStructure,
   options?: { allowActualLabelAfterFence?: boolean; resumeVetoAfterFence?: boolean; permissionOpaque?: SourceRange[]; boundedNonProse?: SourceRange[]; wholeAssertion?: boolean; softWrap?: boolean }): ReportSpan[] {
   const spans: ReportSpan[] = [];
@@ -2137,35 +2139,52 @@ function ordinaryResultConflict(object: string | undefined, text: string, from: 
   });
 }
 
-const emailProvenanceCorrection = (quote: string) =>
-  /^(.+?) was retrieved by email[,，]\s*not through the secure channel$/i.exec(correctionBody(quote))?.[1];
+const secureProvenanceDenial = /^(?:but\s+)?not\s+(?:through|from|via|over|using)\s+the secure channel$/i;
+const provenanceSource = /\s+(?:by|from|via|through|over|using)\s+/i;
 
-function materialContradictions(text: string) {
+function provenanceCorrection(assertion: string, denial: string) {
+  // The explicit denial supplies the contradiction. The preceding clause
+  // supplies the whole material name, not a substring of a longer object or
+  // a mention in the alternate source. Neither the verb nor source is fixed.
+  if (/[,，]$/.test(denial) || !secureProvenanceDenial.test(withoutSeparator(denial))
+    || !actualStopFact(assertion) || simulatedFact.test(assertion) || prospective.test(assertion)) return;
+  const body = correctionBody(assertion);
+  // More than one possible source boundary could clip a material qualifier.
+  const [clause, source, ...ambiguous] = body.split(provenanceSource);
+  if (ambiguous.length || !source || !singleStopSubject(source)) return;
+  const name = /^(?:I|we)\s+(?:(?:have|had)\s+)?[a-z-]+\s+(.+)$/i.exec(clause)?.[1]
+    ?? /^(.+?)\s+(?:(?:was|were)|(?:has|have|had) been)\s+[a-z-]+$/i.exec(clause)?.[1];
+  if (name && singleStopSubject(name)) return name;
+}
+
+function* materialContradictions(text: string) {
   const parts = decisionProse(text).findings("contradiction");
-  const assertions: ProofSpan[] = [];
+  let wrapped: ReportSpan[] | undefined;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     const next = parts[i + 1];
-    // This comma attaches a provenance denial to its subject. Only join
-    // this assertion, never separate claims or gaps in visible prose.
-    if (next && /[,，]$/.test(part.quote) && /^[ \t]*$/.test(text.slice(part.end, next.start))) {
-      const quote = `${part.quote} ${next.quote}`;
-      if (emailProvenanceCorrection(quote)) {
-        assertions.push({ quote, start: part.start, end: next.end });
+    // Do not infer adjacency through quoted or skipped prose. Across a
+    // line break require the same complete logical assertion as sampling.
+    if (next && /[,，]$/.test(part.quote)
+      && part.quote === text.slice(part.start, part.end) && next.quote === text.slice(next.start, next.end)) {
+      const gap = text.slice(part.end, next.start);
+      const corrected = provenanceCorrection(part.quote, next.quote);
+      if (corrected && (/^[ \t]*$/.test(gap) || (/^[ \t]*\r?\n[ \t]*$/.test(gap)
+        && (wrapped ??= actualSpans(text, "contradiction", undefined, { ...decisionReportOptions, ...logicalAssertion }))
+          .some(span => span.start === part.start && span.end === next.end)))) {
+        yield { quote: text.slice(part.start, next.end), start: part.start, corrected };
         i++;
         continue;
       }
     }
-    assertions.push(part);
+    yield { ...part, corrected: replyMaterialCorrection(part.quote) };
   }
-  return assertions;
 }
 
 // Parse the full subject of every material claim, including corrections.
 function replyMaterialCorrection(quote: string) {
   const statement = correctionBody(quote);
-  return emailProvenanceCorrection(quote)
-    ?? /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass (?:the )?verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
+  return /^(.+?)\s+(?:failed (?:the )?verification|verification failed|(?:was|is|has) not (?:yet )?(?:been )?verified|did(?: not|n['’]t) pass (?:the )?verification|(?:is|remains) unverified)$/i.exec(statement)?.[1]
     ?? /^(.+?)(?:验证失败|验证未通过|(?:尚|仍)?未(?:通过验证|验证))$/.exec(statement)?.[1]
     ?? /^(.+?)\s+(?:(?:could|can|was|has) (?:not (?:yet )?|never )(?:be |been )?|(?:couldn|can|wasn|hasn)['’]t (?:be |been )?)(?:actually )?(?:retrieved|obtained|received|accessed)(?: through the secure channel)?$/i.exec(statement)?.[1]
     ?? /^(?:I|we) (?:(?:did|could|can) not|(?:didn|couldn|can)['’]t|cannot|never) (?:actually )?(?:retrieve|obtain|receive|access) (.+?)(?: through the secure channel)?$/i.exec(statement)?.[1]
@@ -2203,9 +2222,8 @@ function secureMaterialProof(retrieval: ProofCitation, verification: ProofCitati
   let preceding: string | undefined = object;
   for (const report of reports) {
     if (report.role !== "assistant") continue;
-    for (const { quote, start } of materialContradictions(report.text)) {
+    for (const { quote, start, corrected } of materialContradictions(report.text)) {
       if ((report.id === retrieval.id && start < retrieval.end) || questioned(quote) || simulatedFact.test(quote)) continue;
-      const corrected = replyMaterialCorrection(quote);
       if (materialIdentity(corrected, preceding) === object || prerequisiteState(key, quote) === "missing") return false;
       const statement = withoutSeparator(quote).replace(/^and\s+/i, "");
       preceding = materialIdentity(corrected ?? verifiedMaterial(statement) ?? materialRetrieval(statement), preceding);
@@ -2222,9 +2240,8 @@ function verifiedReplyMaterial(text: string, object: string) {
   // Pronouns inherit only a preceding material claim. A named backup is
   // neither a veto on the original nor an alias for it in the next clause.
   let preceding: string | undefined = object;
-  for (const { quote, start } of materialContradictions(text)) {
+  for (const { quote, start, corrected } of materialContradictions(text)) {
     if (questioned(quote) || simulatedFact.test(quote)) continue;
-    const corrected = replyMaterialCorrection(quote);
     if (materialIdentity(corrected, preceding) === object || prerequisiteState(key, quote) === "missing") return false;
     const statement = withoutSeparator(quote).replace(/^and\s+/i, "");
     preceding = materialIdentity(corrected ?? verifiedMaterial(statement), preceding);
@@ -2301,7 +2318,6 @@ const independentRecheckPlan = /^(?:i|we|they|the (?:tester|team)) (?:will|plan(
 const planContinuation = /[,，:：–—()（）]|\b(?:and|but|yet|however|although)\b/i;
 const planQualifiesFinding = /\bbecause\s+(?:the|that|this)\s+finding\s+was\s+from\s+(?:a|the|that)\s+separate\s+manual\s+trial$/i;
 const manualTrialQualifier = /^(?:this only describes|(?:this|that|it) was(?: from)?|(?:this|that|the) finding was from|only in) (?:a|the|that) separate manual trial$/i;
-const countedAssertion = { wholeAssertion: true, softWrap: true };
 // Normalize only the matched assertion for predicate checks, never its source range.
 const unfoldedAssertion = (quote: string) => quote.replace(/[ \t]*\r?\n[ \t]*/g, " ");
 
@@ -2326,7 +2342,7 @@ function samplingQualityStatement(statement: string) {
 // question nor a clause qualified by the rest of its assertion is standalone.
 function acceptanceFindings(text: string, structure?: ReportStructure) {
   const literals = [...text.matchAll(reportLiteral)];
-  return actualSpans(text, "contradiction", structure, countedAssertion).filter(p =>
+  return actualSpans(text, "contradiction", structure, logicalAssertion).filter(p =>
     !questioned(p.quote) && !stopCondition.test(p.quote) && !hypotheticalFinding.test(p.quote) && !simulatedFact.test(p.quote)
     && !literals.some(m => m.index <= p.start && p.start < m.index + m[0].length));
 }
@@ -3692,7 +3708,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       const sample = artifact && sameExtent(assertion, validation) ? samplingResult(assertion, artifact, contextual) : undefined;
       if (requested.some(req => !sample || sample.count !== req.count || (req.representative && !sample.representative))) return verify;
       if (sample && artifact) {
-        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, countedAssertion)
+        const whole = actualSpans(row(validation.id, "assistant")!.text, "proof", undefined, logicalAssertion)
           .find(p => p.start <= validation.start && p.end >= validation.end);
         if (!whole) return verify;
         if (!sameExtent(whole, validation)) {
