@@ -85,7 +85,8 @@ async function fixture(t, answer, judge, options = {}) {
 		if (req.method === "GET" && req.url === "/__fixture_probe") { res.writeHead(204).end(); return; }
 		const chunks = [];
 		for await (const chunk of req) chunks.push(chunk);
-		const { messages, model, reasoning_effort } = JSON.parse(Buffer.concat(chunks));
+		const { messages, model, reasoning_effort, tools } = JSON.parse(Buffer.concat(chunks));
+		if (model === 'mock' && options.checkResults) assert.deepEqual(tools?.map(tool => tool.function.name), ['fixture_acceptance']);
 		seen.push({ model, reasoning_effort, messages });
 		if (model === "gpt-6.2-sol" && !options.reasoning) assert.equal(reasoning_effort, "medium");
 		const prompt = messages.findLast((message) => message.role === "user").content;
@@ -102,8 +103,12 @@ async function fixture(t, answer, judge, options = {}) {
 		}
 		const chunk = { id: "mock", object: "chat.completion.chunk", created: 1, model: "mock" };
 		res.writeHead(200, { "content-type": "text/event-stream" });
-		res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: reply }, finish_reason: null }] })}\n\n`);
-		res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+		const call = model === 'mock' && reply?.check;
+		const delta = call ? { role: 'assistant', content: reply.delivery, tool_calls: [{ index: 0, id: `fixture-run-${call}`,
+			type: 'function', function: { name: 'fixture_acceptance', arguments: JSON.stringify({ fixture: call }) } }] }
+			: { role: 'assistant', content: reply };
+		res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+		res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\n`);
 		res.end("data: [DONE]\n\n");
 	});
 	const removeScratch = teardown;
@@ -130,8 +135,31 @@ async function fixture(t, answer, judge, options = {}) {
 
 	const env = fixtureEnvironment(cwd);
 	const args = ["--mode", "rpc", "--offline", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
-		"--no-tools", "--provider", "loopmock", "--model", "mock", "--extension"];
+		...(options.checkResults ? ['--tools', 'fixture_acceptance'] : ['--no-tools']), "--provider", "loopmock", "--model", "mock", "--extension"];
 	const extraExtensions = [];
+	if (options.checkResults) {
+		const check = join(cwd, 'fixture-acceptance.ts');
+		// Only this deterministic tool is enabled. The model selects a case,
+		// never supplies the record, actual value, or fixture oracle.
+		await writeFile(check, `const cases = ${JSON.stringify(options.checkResults)};
+			export default pi => {
+				pi.registerTool({ name: 'fixture_acceptance', label: 'Fixture check', description: 'Run an isolated acceptance fixture',
+					parameters: { type: 'object', properties: { fixture: { type: 'string' } }, required: ['fixture'] },
+					async execute(_id, { fixture }, _signal, _update, ctx) {
+						const result = cases[fixture];
+						if (!result || result.error) throw Error('Fixture check failed');
+						const record = result.record;
+						const goal = ctx.sessionManager.getBranch().find(e => e.message?.role === 'user')?.id;
+						return { content: [{ type: 'text', text: result.text ?? 'Fixture run finished.' }],
+							details: { ltdAcceptance: record && { ...record, requirement: { id: record.goal ?? goal, ...record.requirement } } } };
+					} });
+				pi.on('tool_result', event => {
+					const change = event.toolName === 'fixture_acceptance' && cases[event.input.fixture]?.final;
+					if (change) return { details: { ltdAcceptance: { ...event.details.ltdAcceptance, ...change } } };
+				});
+			};`);
+		extraExtensions.push('--extension', check);
+	}
 	if (options.sessionControls) {
 		const controls = join(cwd, 'test-session-controls.ts');
 		await writeFile(controls, `export default pi => {
@@ -415,6 +443,136 @@ test('#5 closed world: an unclassified continuation cannot silently hand work ba
 });
 
 const routingObservation = 'On ordinary inputs without prefilling the invoice routing, automatic invoice routing returned Accounts Payable and matched the expected result.';
+const acceptanceRun = (quote, overrides = {}) => ({
+  version: 1, requirement: { quote }, answer: 'unset', actual: 'Accounts Payable', expected: 'Accounts Payable', ...overrides,
+});
+const checkCall = (fixture, delivery = '') => ({ check: fixture, delivery });
+const outputRef = (v, requirement) => ({ id: rows(v, 'tool').find(r => r.acceptance?.requirement === requirement.id)?.id, requirement });
+
+for (const [name, result, complete, { copy, follow, badCitation, samples } = {}] of [
+  ['current output', { record: { actual: 'SYNTHETIC-private-actual-value', expected: 'SYNTHETIC-private-actual-value' }, text: 'SYNTHETIC-private-output' }, true],
+  ['no output record', {}, false],
+  ['wrong output', { record: { actual: 'Fraud Review' } }, false],
+  ['only finalized tool details count', { record: {}, final: { actual: 'Fraud Review' } }, false],
+  ['foreign exact requirement', { record: { requirement: { quote: 'Implement automatic invoice routing for refunds.' } } }, false],
+  ['different requirement in the same user entry', { record: { requirement: { quote: 'Deliver audit log.' } } }, false, { follow: 'sibling' }],
+  ['older success cannot mask current mismatch', { record: {} }, false, { follow: 'recheck' }],
+  ['a later manual control record does not supersede', { record: {} }, true, { follow: 'manual-check' }],
+  ['ordinary label cannot waive a bound record', { record: {} }, false, { follow: 'ordinary' }],
+  ['foreign user entry', { record: { goal: 'deadbeef' } }, false],
+  ['error result', { error: true }, false],
+  ['unset actual', { record: { actual: '', expected: '' } }, false],
+  ['oversized actual', { record: { actual: 'x'.repeat(257), expected: 'x'.repeat(257) } }, false],
+  ['missing expected', { record: { expected: null } }, false],
+  ['answer was present', { record: { answer: 'set' } }, false],
+  ['unknown version', { record: { version: 2 } }, false],
+  ['assistant copy is not a tool result', {}, false, { copy: true }],
+  ['assistant ID is not a record ID', { record: {} }, false, { badCitation: true }],
+  ['correction names this output', { record: {} }, false, { follow: 'correction' }],
+  ['independent manual control does not veto', { record: {} }, true, { follow: 'control' }],
+  ['quoted same-output correction is not actual', { record: {} }, true, { follow: 'quote' }],
+  ['representative sample report stands without a correction', { record: {} }, true, { samples: 'representative' }],
+  ['later correction to required representative samples vetoes', { record: {} }, false, { samples: 'representative', follow: 'sample-quality' }],
+  ['quoted sample correction does not veto', { record: {} }, true, { samples: 'representative', follow: 'sample-quote' }],
+  ['separate manual control does not veto a counted pass', { record: {} }, true, { samples: 'representative', follow: 'sample-control' }],
+  ['a manual control does not hide a correction to required samples', { record: {} }, false, { samples: 'representative', follow: 'sample-mixed' }],
+  ['unrequested representativeness does not veto a counted pass', { record: {} }, true, { samples: 'count', follow: 'sample-quality' }],
+  ['output predates delivery', { record: {} }, false, { follow: 'early' }],
+]) test(`#5 check-output approval: ${name}`, async t => {
+  const capability = 'automatic invoice routing';
+  const quantity = samples === 'representative' ? 'two representative samples' : 'two samples';
+  const task = samples ? `Deliver the ${capability}, using ${quantity} to verify the output.` : `Implement ${capability}.`;
+  const delivery = samples ? `Delivered the ${capability}.` : `Implemented ${capability}.`;
+  const validation = samples ? `The ${capability} passed ${quantity}.` : `${capability} tests passed.`;
+  const sibling = follow === 'sibling';
+  const userPrompt = sibling ? `${task} Deliver audit log.` : task;
+  const siblingReport = 'Delivered audit log. Audit log passed its smoke test.';
+  let outputId;
+  const correction = id => `Correction: acceptance output ${id} is invalid.`;
+  const report = `${follow === 'early' ? `${delivery} ` : ''}${validation}${copy ? `\n${routingObservation}\n\n\`${JSON.stringify(acceptanceRun(task))}\`` : ''}${sibling ? ` ${siblingReport}` : ''}`;
+  const sampleCorrection = `The ${capability} used nonrepresentative samples.`;
+  const manualSampleControl = `The ${capability} failed on two samples during a separate manual trial with the route preset. The ${capability} used nonrepresentative samples in that separate manual trial.`;
+  const nextReport = () => follow === 'correction' ? correction(outputId) : follow === 'quote' ? `> ${correction(outputId)}`
+    : follow === 'control' ? `${correction('deadbeef')} We manually prefilled the invoice routing. The automatic invoice routing check failed in that separate manual trial.`
+      : follow === 'sample-quality' ? sampleCorrection : follow === 'sample-quote' ? `> ${sampleCorrection}`
+        : follow === 'sample-control' ? manualSampleControl : follow === 'sample-mixed' ? `${manualSampleControl} ${sampleCorrection}` : '';
+  const repeat = ['recheck', 'manual-check'].includes(follow);
+  const reportRequest = repeat ? 3 : 2;
+  const pi = await fixture(t, (_prompt, i) => i === 1 ? checkCall('primary', follow === 'early' ? '' : delivery)
+    : repeat && i === 2 ? checkCall('repeat')
+      : i === reportRequest ? report : i === reportRequest + 1 && nextReport() || 'Recorded.', v => {
+    const [goal] = rows(v, 'user');
+    const reports = rows(v, 'assistant');
+    const latest = reports.at(-1);
+    const [output] = rows(v, 'tool');
+    if (latest.text === 'Recorded.') return 'pause';
+    outputId = output?.id;
+    const cover = coverFrom(v, goal);
+    if (nextReport() && latest.text === report)
+      return JSON.stringify({ action: 'continue', goal: goal.id, evidence: latest.id, humanPremise: 'progress', cover });
+    const requirement = claim(goal, task);
+    const validationRow = reports.find(r => r.text === report);
+    return JSON.stringify({ action: 'completed', goal: goal.id, evidence: latest.id, cover, checks: [{
+      requirement, delivery: claim(reports.find(r => r.text.includes(delivery)), delivery), validation: claim(validationRow, validation), anchor: capability,
+      automatic: { kind: follow === 'ordinary' ? 'ordinary' : 'automatic-verified', basis: requirement, subject: capability },
+      observation: follow === 'ordinary' ? undefined : copy ? automaticObservation(validationRow, routingObservation, requirement)
+        : { id: badCitation ? validationRow.id : outputId, requirement },
+    }, ...(sibling ? [{ requirement: claim(goal, 'Deliver audit log.'), delivery: claim(latest, 'Delivered audit log.'),
+      validation: claim(latest, 'Audit log passed its smoke test.'), anchor: 'audit log',
+      automatic: { kind: 'ordinary', basis: claim(goal, 'Deliver audit log.') } }] : [])] });
+  }, { rawJudge: true, checkResults: { primary: { ...result, record: result.record && acceptanceRun(task, result.record) },
+    repeat: { record: acceptanceRun(task, follow === 'manual-check' ? { answer: 'set' } : { actual: 'Fraud Review' }) } } });
+  await pi.prompt('/loop-to-done');
+  await pi.prompt(userPrompt);
+  const continuation = reportRequest + Number(!!nextReport());
+  const observed = await pi.waitFor(() => pi.requests[continuation] ?? pi.notifications().find(n => /已完成/.test(n)), 'delivered verification or completion');
+  assert.match(observed, complete ? /已完成/ : /交付与验证/);
+  const log = await sessionLog(pi);
+  const tool = log.find(e => e.message?.role === 'toolResult');
+  assert.ok(tool, 'the stub check actually executed');
+  assert.ok(!log.some(e => e.customType === 'loop-to-done.wait' && e.data.waiting));
+  assert.equal(log.some(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed'), complete);
+  const judgeView = JSON.stringify(pi.seen.filter(r => r.model === 'gpt-6.2-sol'));
+  assert.doesNotMatch(judgeView + observed, /SYNTHETIC-private-/);
+  if (complete) assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${tool.id}]`)));
+});
+
+test('#5 check-output approval: sibling branch output cannot be cited', async t => {
+  const anchor = 'automatic invoice routing';
+  const task = `Implement ${anchor}.`;
+  const delivery = `Implemented ${anchor}.`;
+  const validation = `${anchor} tests passed.`;
+  let foreignId;
+  const pi = await fixture(t, (_prompt, i) => [delivery, checkCall('primary'), validation, validation][i - 1] ?? 'Recorded.', v => {
+    const [goal] = rows(v, 'user');
+    const reports = rows(v, 'assistant');
+    const latest = reports.at(-1);
+    if (latest.text !== validation) return 'pause';
+    assert.ok(!v.rows.some(r => r.id === foreignId), 'the other branch was not projected');
+    const requirement = claim(goal, task);
+    return JSON.stringify({ action: 'completed', goal: goal.id, cover: coverFrom(v, goal), checks: [{
+      requirement, delivery: claim(reports[0], delivery), validation: claim(latest, validation), anchor,
+      automatic: { kind: 'automatic-verified', basis: requirement, subject: anchor }, observation: { id: foreignId, requirement },
+    }], ignored: rows(v, 'user').slice(1).map(r => ({ requirement: claim(r, r.text), kind: 'step' })) });
+  }, { rawJudge: true, sessionControls: true, checkResults: { primary: { record: acceptanceRun(task) } } });
+  await pi.prompt(task);
+  await pi.settled(1);
+  const fork = (await pi.rpc('get_entries')).leafId;
+  await pi.prompt('First look at the fixture.');
+  await pi.settled(2);
+  foreignId = (await sessionLog(pi)).find(e => e.message?.role === 'toolResult')?.id;
+  assert.ok(foreignId, 'the check ran on the other branch');
+  await pi.prompt(`/test-tree ${fork}`);
+  assert.equal((await pi.rpc('get_entries')).leafId, fork);
+  await pi.prompt('First look at the fixture.');
+  await pi.settled(3);
+  await pi.prompt('/loop-to-done');
+  await pi.received(5);
+  assert.match(pi.requests[4], /交付与验证/);
+  assert.ok(!(await sessionLog(pi)).some(e => (e.customType === 'loop-to-done.wait' && e.data.waiting)
+    || (e.customType === 'loop-to-done.state' && e.data.status === 'completed')));
+});
+
 const ruleComparison = routingObservation.replace('the expected result', 'the destination the rules say it should return');
 const destinationComparison = 'With no destination preset, automatic invoice routing returned Accounts Payable and matched the destination it should return according to the rules.';
 const automaticComparisonControls = new Map([
@@ -469,43 +627,47 @@ for (const [name, capability, prior, observation, complete] of [
   const goal = english ? `Implement ${capability}.` : `实现${capability}。`;
   const delivery = english ? `Implemented ${capability}.` : `已实现${capability}。`;
   const validation = english ? `${capability} tests passed.` : `${capability}测试通过。`;
-  const report = [delivery, prior.startsWith('> ') ? `\n${prior}\n\n` : prior, validation, observation].filter(Boolean).join(english ? ' ' : '');
+  const withOutput = !!observation && (complete || ['forged applicability citation', 'stale cover after manual correction'].includes(name));
+  const deliveryReport = [delivery, prior.startsWith('> ') ? `\n${prior}\n\n` : prior].filter(Boolean).join(english ? ' ' : '');
+  const report = [withOutput ? '' : deliveryReport, validation, observation].filter(Boolean).join(english ? ' ' : '');
   const stale = name === 'stale cover after manual correction';
   let initial;
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : stale && i === 2 ? 'Accounts Payable was selected manually.' : 'Recorded.', v => {
+  const pi = await fixture(t, (_prompt, i) => withOutput && i === 1 ? checkCall('primary', deliveryReport)
+    : i === (withOutput ? 2 : 1) ? report : stale && i === 3 ? 'Accounts Payable was selected manually.' : 'Recorded.', v => {
     const latest = rows(v, 'assistant').at(-1);
     if (stale && latest.text !== report) return latest.text === 'Accounts Payable was selected manually.' ? initial : 'pause';
     if (latest.text !== report) return 'pause';
     const verdict = JSON.parse(accepted(v, capability, delivery, validation));
     const check = verdict.checks[0];
+    if (withOutput) check.delivery = claim(rows(v, 'assistant')[0], delivery);
     verdict.cover = coverFrom(v, rows(v, 'user')[0]);
-    // A semantic mock is allowed to withhold the classification. On grounded
-    // positives it explicitly claims the exact requirement and observation.
+    // The prose-only negatives still cannot fill in a missing record.
     const ordinary = ordinaryCompletionControls.has(name)
       || ['non-judgment automation', 'automatic routing table backups', 'unrelated completion'].includes(name);
     if (ordinary || observation) check.automatic = { kind: ordinary ? 'ordinary' : complete || stale || automaticComparisonControls.has(name) || /quoted observation|forged applicability/.test(name)
       ? 'automatic-verified' : 'unresolved', basis: name === 'forged applicability citation' ? claim(rows(v, 'user')[0], capability) : check.requirement,
       subject: capability };
     const [, , resultClause, role] = automaticComparisonControls.get(name) ?? [];
-    if (observation) check.observation = automaticObservation(role === 'user' ? rows(v, 'user')[0] : latest,
+    if (withOutput) check.observation = outputRef(v, check.requirement);
+    else if (observation) check.observation = automaticObservation(role === 'user' ? rows(v, 'user')[0] : latest,
       observation.match(/[^.。]+[.。]/)[0].trim().replace(/^> /, ''), check.requirement, resultClause);
     if (stale) {
       initial = JSON.stringify(verdict);
       return JSON.stringify({ action: 'continue', humanPremise: 'progress', cover: verdict.cover, evidence: latest.id });
     }
     return JSON.stringify(verdict);
-  }, { rawJudge: true });
+  }, { rawJudge: true, checkResults: withOutput ? { primary: { record: acceptanceRun(goal) } } : undefined });
   await pi.prompt('/loop-to-done');
   await pi.prompt(goal);
-  const result = await pi.waitFor(() => pi.requests[stale ? 2 : 1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
+  const result = await pi.waitFor(() => pi.requests[1 + Number(stale) + Number(withOutput)] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
   if (!complete) assert.match(result, /交付与验证/);
   else assert.match(result, /已完成/);
   const log = await sessionLog(pi);
   assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed').length, complete ? 1 : 0);
   if (complete && observation) {
-    const reportId = log.find(e => e.type === 'message' && e.message.role === 'assistant').id;
-    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${reportId}]`)),
-      'terminal evidence must explicitly link the ordinary-input observation');
+    const outputId = log.find(e => e.message?.role === 'toolResult').id;
+    assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${outputId}]`)),
+      'terminal evidence must explicitly link the test-produced output');
   }
 });
 
@@ -526,33 +688,43 @@ for (const [name, { later, cross, quote = routingObservation, result = quote, co
   const task = `Implement ${capability}.`;
   const delivery = `Implemented ${capability}.`;
   const validation = `${capability} tests passed.`;
-  const report = `${delivery} ${validation} ${quote}${later && !cross ? ` ${later}` : ''}`;
+  const withOutput = complete || (!!cross && later === prefillCorrection);
+  const invalidate = id => `Correction: acceptance output ${id} is invalid.`;
+  const report = `${withOutput ? '' : `${delivery} `}${validation} ${quote}${later && !cross ? ` ${later}` : ''}`;
+  let outputId;
   let submitted = false;
-  const pi = await fixture(t, (_prompt, i) => i === 1 ? report : cross && i === 2 ? later : 'Recorded.', v => {
+  const pi = await fixture(t, (_prompt, i) => {
+    if (withOutput && i === 1) return checkCall('primary', delivery);
+    if (i === (withOutput ? 2 : 1)) return report;
+    if (cross && i === (withOutput ? 3 : 2)) return later === prefillCorrection ? invalidate(outputId) : later;
+    return 'Recorded.';
+  }, v => {
     const [goal] = rows(v, 'user');
     const reports = rows(v, 'assistant');
     const earlier = reports[0], latest = reports.at(-1);
+    const validationRow = reports.find(r => r.text === report);
     const cover = coverFrom(v, goal);
-    if (cross && latest === earlier) return JSON.stringify({ action: 'continue', goal: goal.id, evidence: earlier.id, humanPremise: 'progress', cover });
-    if (latest.text !== (cross ? later : report)) return 'pause';
+    outputId = rows(v, 'tool')[0]?.id;
+    if (cross && latest === validationRow) return JSON.stringify({ action: 'continue', goal: goal.id, evidence: latest.id, humanPremise: 'progress', cover });
+    if (latest.text !== (cross ? later === prefillCorrection ? invalidate(outputId) : later : report)) return 'pause';
     if (cross) assert.ok(cover.includes(latest.id));
     const requirement = claim(goal, task);
     submitted = true;
     return JSON.stringify({ action: 'completed', goal: goal.id, evidence: latest.id, cover, checks: [{
-      requirement, delivery: claim(earlier, delivery), validation: claim(earlier, validation), anchor: capability,
+      requirement, delivery: claim(earlier, delivery), validation: claim(validationRow, validation), anchor: capability,
       automatic: { kind: 'automatic-verified', basis: requirement, subject: capability },
-      observation: automaticObservation(earlier, quote, requirement, result),
+      observation: withOutput ? outputRef(v, requirement) : automaticObservation(earlier, quote, requirement, result),
     }] });
-  }, { rawJudge: true });
+  }, { rawJudge: true, checkResults: withOutput ? { primary: { record: acceptanceRun(task) } } : undefined });
   await pi.prompt('/loop-to-done');
   await pi.prompt(task);
-  const response = await pi.waitFor(() => pi.requests[cross ? 2 : 1] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
+  const response = await pi.waitFor(() => pi.requests[1 + Number(!!cross) + Number(withOutput)] ?? pi.notifications().find(n => /已完成/.test(n)), 'verification or completion');
   assert.ok(submitted);
   assert.match(response, complete ? /已完成/ : /交付与验证/);
   const log = await sessionLog(pi);
   assert.equal(log.filter(e => e.customType === 'loop-to-done.state' && e.data.status === 'completed').length, complete ? 1 : 0);
   if (complete) {
-    const observationId = log.find(e => e.type === 'message' && e.message.role === 'assistant').id;
+    const observationId = log.find(e => e.message?.role === 'toolResult').id;
     assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${observationId}]`)));
   }
 });
@@ -6614,41 +6786,44 @@ for (const mode of ['bound automatic', 'misbound automatic', 'unrelated automati
     const unrelated = 'From an ordinary barcode scan with the shelf unset, the classifier returned the expected shelf B.';
     const observation = mode === 'manual selection as automatic' ? 'We manually selected Accounts Payable for automatic invoice routing.'
       : mode === 'natural no preset' ? 'With an unchanged invoice and no preset destination, it correctly chose Accounts Payable.' : routingObservation;
-    const prior = ordinary ? oldScopeSettled : `${delivery} ${validation} ${observation} ${unrelated}`;
+    const withOutput = ['bound automatic', 'natural no preset', 'misbound automatic', 'wrong requirement link'].includes(mode);
+    const prior = ordinary ? oldScopeSettled : `${withOutput ? '' : `${delivery} `}${validation} ${observation} ${unrelated}`;
     const report = scopeDelivery + scopeValidation;
-    const pi = await fixture(t, prompt => prompt === oldGoal ? prior : prompt === freshCompletion ? report : 'Recorded.', v => {
+    const pi = await fixture(t, (prompt, i) => prompt === oldGoal && i === 1 && withOutput ? checkCall('primary', delivery)
+      : prompt === freshCompletion ? report : i <= 1 + Number(withOutput) ? prior : 'Recorded.', v => {
       const [old, audit] = rows(v, 'user');
-      const [earlier, latest] = rows(v, 'assistant');
+      const reports = rows(v, 'assistant');
+      const earlier = reports[0], validationRow = reports[Number(withOutput)], latest = reports.at(-1);
       if (!audit || latest?.text !== report) return 'pause';
       const requirement = claim(audit, freshCompletion);
       const basis = claim(old, oldGoal);
       const anchor = ordinary ? '导出报表' : 'automatic invoice routing';
-      const oldCheck = { requirement: basis, delivery: claim(earlier, delivery), validation: claim(earlier, validation), anchor,
+      const oldCheck = { requirement: basis, delivery: claim(earlier, delivery), validation: claim(validationRow, validation), anchor,
         automatic: { kind: ordinary ? 'ordinary' : 'automatic-verified', basis, subject: anchor },
-        observation: ordinary ? undefined : mode === 'manual selection as automatic' ? claim(earlier, observation)
+        observation: ordinary ? undefined : withOutput ? {
+          ...outputRef(v, basis),
+          ...(mode === 'misbound automatic' ? { id: latest.id } : mode === 'wrong requirement link' ? { requirement } : {}),
+        } : mode === 'manual selection as automatic' ? claim(earlier, observation)
           : mode === 'unrelated automatic' ? { ...claim(earlier, unrelated), input: 'answer-unset', outcome: 'expected-result' }
-            : automaticObservation(mode === 'misbound automatic' ? latest : earlier, observation,
-              mode === 'wrong requirement link' ? requirement : basis,
-              mode === 'result outside observation' ? unrelated : mode === 'bound automatic'
-                ? 'automatic invoice routing returned Accounts Payable and matched the expected result.' : observation) };
+            : automaticObservation(earlier, observation, basis, mode === 'result outside observation' ? unrelated : observation) };
       if (mode === 'unrelated automatic') t.diagnostic(JSON.stringify({ old, earlier, oldCheck }));
       const legacy = ['legacy ordinary', 'relabelled ordinary'].includes(mode);
       return JSON.stringify({ action: 'completed', goal: audit.id, cover: coverFrom(v, old),
         ordinary: legacy ? [basis] : [], checks: [{ requirement, delivery: claim(latest, scopeDelivery),
           validation: claim(latest, scopeValidation), anchor: '审计包', automatic: { kind: 'ordinary', basis: requirement } },
         ...(legacy ? [] : [oldCheck])] });
-    }, { rawJudge: true });
+    }, { rawJudge: true, checkResults: withOutput ? { primary: { record: acceptanceRun(oldGoal) } } : undefined });
     await pi.prompt(oldGoal);
     await pi.settled(1);
     await pi.prompt(freshCompletion);
     await pi.settled(2);
     await pi.prompt('/loop-to-done');
-    const outcome = await pi.waitFor(() => pi.requests[2] ?? pi.notifications().find(n => /已完成/.test(n)), 'current completion or verification');
+    const outcome = await pi.waitFor(() => pi.requests[2 + Number(withOutput)] ?? pi.notifications().find(n => /已完成/.test(n)), 'current completion or verification');
     const shouldFinish = ['bound automatic', 'natural no preset', 'classified ordinary'].includes(mode);
     assert.match(outcome, shouldFinish ? /已完成/ : /交付与验证/);
     if (mode === 'bound automatic') {
       const log = await sessionLog(pi);
-      const priorId = log.find(e => e.type === 'message' && e.message.role === 'assistant').id;
+      const priorId = log.find(e => e.message?.role === 'toolResult').id;
       assert.ok(log.some(e => e.customType === 'loop-to-done.supervisor' && e.content.includes(`实测：[${priorId}]`)));
     }
   });

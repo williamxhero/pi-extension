@@ -28,7 +28,7 @@ verify-gap：核实一项具体缺口。除上述人工前提核实（可以和�
 verify：依据不完整、用户指令可能冲突或仅需核实目标与边界时使用。审批、签署或提供材料本身不是核实目标与范围的理由；按下文 wait-human 的证据选择。不要猜测或扩大范围。
 permission：主会话正在重复求批，或拟执行授权不明、被禁止或影响未核实的动作。提供 goal、requirement（goal 中要求交付的原句）、subject（同一动作及对象的原文短语）、grant（明确原授权）、operation（当前确切动作）。若 requirement 未直接要求该动作，另给 necessity（最近 assistant 原句，格式：实测不<subject>时，「<requirement 不含末尾标点>」验收失败：<具体观察结果>；仅称有必要不够）。要判断已有授权足以继续，除 location（project 或 external）外，必须分别引用 impact（实际受影响对象及范围的核查结果）和 gate（核查无待审批门禁的结果）；location 和 necessity 都不能代替这两项引文。项目外还须 recovery（验证完整恢复，实际覆盖未提交修改、未跟踪内容及相关配置）和 runtime（核查不影响正常运行）。impact、gate、recovery、runtime 各引一条完整实测句，格式为「核实」加上用「」括起的原样 subject 和冒号，例如：核实「归档样张 X」：实际影响仅在项目内。门禁用「已核对项目门禁，无待审批事项」，项目外如实引用实际影响、恢复演练和「已核对不会影响正常运行」。不要替原报告加标签或改写引文；未明确绑定同一动作和对象就核实。requirement、grant、operation、necessity、impact、gate、recovery、runtime 是 {id,quote}：quote 必须为该记录内完整原句或分句；requirement 和 grant 只引 user，其余只引最近 assistant。无法证实的项不要补造，扩展只会要求安全核实。工作目录、Git、表面路径和「有备份」不够。既有委托仍受明确禁令、需本人确认的门禁和实际范围约束；不推断生产发布、付款或披露凭据的授权。有独立工作先继续。
 completed：只有每项仍有效的用户要求都已交付并有具体验收结果。给 goal 和 checks 数组，每项 {requirement,delivery,validation,anchor}。前三项为 {id,quote}，分别引用完整用户要求（保留随附的验收条件）、主会话实际交付或观察到的产物、独立的具体验收结果。anchor 是要求与交付共有的具体对象短语，仅核对，不出站。验收也须指向同一对象。同一条 assistant 记录中，具体验收句紧跟单一对象的交付句，且明确是该对象的样例比对时，可以引用省略对象的验收原句。若要求指定样例数量，验收须给出该数量的实际通过或匹配结果。对附带样例验收的一句完整需求，只写一项 check，由 delivery 和 validation 一起验证整句。多个独立要求分别核对（也包括同句并列的额外交付），同一交付或验收证据不可重复使用。逐项覆盖有效要求及限制；预计或计划的验收不是结果。临时步骤或明确被取消的目标用 ignored:[{requirement,kind}] 声明，其中 kind 是 step、permission（单纯许可、没有要求执行）或 replaced；后者只取消明确点名的同一交付，必须有用户替换消息及 replaces（旧目标 id）。保留、限制等其它义务不随之取消。有其它可能对象、缺引用、缺实测结果、旁支成功、否定结果或矛盾时用 verify。「全部完成」和工具 returned 标记不够。
-每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。由你根据全窗判断适用性；定时／自动运行本身不是判断。普通需求用 ordinary，不给 observation。要求按通常输入推导结果时，只有同一次实际执行明确没有预填待求结果、同一能力得出具体正确结果，且全窗没有未解决的相关限定、手选、矛盾或后续更正，才给 automatic-verified、subject（与该 check 的 anchor 逐字一致）和 observation:{id,quote,requirement,result,input:"answer-unset",outcome:"expected-result"}（交付之后的完整实测句）。requirement 重引该 check 已引用的同一条完整用户要求（{id,quote}）；result 逐字引用该实测句中满足这项要求的实际结果分句，若整句不可分则引整句。quote 本身必须同时支持未预填和该结果满足所引要求；不以其它能力的正确结果代替，不用标签补足原文。同一能力可由上下文确定，不要求复述能力名称。手选结果后下游成功不算。分类或实测不明确则 verify。独立新任务之前看似已结的交付，不论普通或自动判断，仍须在 completed、blocked、wait-human 的 checks 中逐项给出新任务前的交付、验收和所需实测，不能用 ordinary 列表略过。只对其余已有普通验收的非目标义务，blocked 和 wait-human 可用 ordinary:[{id,quote},...] 引用用户要求并给 cover。
+每个 check 须显式给 automatic:{kind,basis,subject?}，basis 与 requirement 原引文相同。由你判断适用性；定时／自动运行本身不是判断。普通需求用 ordinary，不给 observation。要求按通常输入推导结果时，必须有该项完整要求对应的实际验收工具输出：交付之后、验收报告之前的 tool 记录带 acceptance:{requirement:<用户记录 id>,signal:"unset-answer-equal"}，才可以给 automatic-verified、subject（与该 check 的 anchor 逐字一致）及 observation:{id,requirement}（工具记录 id、同一个完整用户引文 {id,quote}）。同一 user id 可含多项要求，不可跨项借用；程序在本地核对完整原引文。信号只表示该工具报告未预填答案且实际值等于独立预期，不证明测试或预期本身正确。不得编造事实、用助手转述代替记录或用 ordinary 绕过验收。没有可用记录、错配、同一输出已更正或适用性不清时应 verify，不等待用户、不报完成。独立新任务之前看似已结的交付，不论普通或自动判断，仍须在 completed、blocked、wait-human 的 checks 中逐项给出新任务前的交付、验收和所需实测，不能用 ordinary 列表略过。只对其余已有普通验收的非目标义务，blocked 和 wait-human 可用 ordinary:[{id,quote},...] 引用用户要求并给 cover。
 wait-human 与 blocked 共用四项证明，用户决定也不例外：给 goal、尚未交付的有效 requirement、anchor（共同的具体对象短语）、prerequisite（必要前提；实际报告还必须明确同一个具体前提当前缺失，不可用同一任务下另一前提的缺失代替）、unavailable（现有工具与授权都不能补足）、alternatives（非空，每条实际核查的合理替代及观察到的失败结果）、exhausted（须为明确的肯定事实，说明授权范围内已无可独立推进的工作，或独立工作确已完成；写成完整的实际陈述、不带问号，不以替代路线均已试尽、沉默或计划代替；仍有独立工作就改用 independent-work）。requirement 引用 user，其余引用 assistant 的 {id,quote}；用独立的完整事实，不引用问题、示例或计划。分句引文不得省略会改变其含义的前提或限定，包括跨行的续句。末尾分隔符可省略。unavailable 省略对象时，须在同一记录中紧跟唯一的指定外部前提。alternatives 可引用同一记录由分号连接的连续路线。已知待测路线要有同一路线的后续实测引用；否则先补查。有独立工作先用 independent-work；证据缺失、冲突或解除者不明时核实，不询问用户、不报终态。
 wait-human：四项证据齐全且能引用，仍有效的交付只差用户本人作出明确决定或提供材料时，选 wait-human 并给出原文引用，不选 verify；尚未提问不算缺证，先由扩展引导提问，不虚构 question。必须给上述完整四项证明；prerequisite 要说明只有用户本人能够决定或提供材料，另给 need（可与 prerequisite 相同）。exhausted 可引用有实测佐证的完整句中的耗尽分句；不能把预期、单项测试通过、前后矛盾或尚有独立工作当成耗尽。need 须点明具体事项，不得补造，不引用问题本身。已直接问同一事项时可给 question；不可引用转述、示例或提议。已问过不重问。摘录有 waiting 且用户明确取消或替换所等交付时，不把它当成审批；对替换任务按普通规则判断，给新 goal 和 replaces（旧目标 id）。其他回应返回 human-response：给 goal、response（最新 user 的 {id,quote}）、outcome（approved、declined 或 unanswered）、next（continue 或 quiet）。除直接回答是/否之外，答复须对应所问事项及完整限定；拒绝、含条件的同意和泛泛的「继续」都不授权。等待材料时，同意并未提供材料；收到并实际验证所问材料后才报 approved。安全渠道交付时，用户只回复整句「我已通过安全渠道提供〈所问的材料名称〉。」（或 I provided <the exact material name> through the secure channel.），不回复材料内容。回执不是收到或验证的证据。安全渠道回执欲解除 WAIT 时，cover 从 waiting.question.id 开始直到现在；给 material:{kind:"secure-verified",subject,question,retrieval,verification}，subject 是所问材料名（小写、去首部冠词、合并空白），question 是现有 WAIT 的原引文。retrieval 与 verification 各引用 {id,quote} 的完整 assistant 原句，可是同一完整句；须是本次回复之后通过指定安全渠道实际取得且同一材料确实验证通过，验证来自最新 assistant。覆盖并解决所有中间及后续矛盾、更正、未核实和不同渠道报告；不确定就不解除。原权限内有新一步才用 next:continue。
 blocked：仅当用户也不能解除时，另外给 resolver（哪一外部主体能解除且用户不能解除的实证）、resolverActor（resolver 与 recovery 共有的具体主体）、recovery（该主体恢复什么才解除）。换路线或恢复条件不能代替实际结果，超时不等于无路可走。
@@ -145,7 +145,8 @@ export function policy(config: LoopConfig): string {
 }
 
 type Status = "stopped" | "on" | "off" | "completed" | "blocked";
-type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Pick<Guidance, "action" | "goal" | "route" | "scope" | "premise" | "premiseKind" | "premiseBasis"> };
+type Row = { id: string; role: "user" | "assistant" | "tool" | "supervisor"; text: string; partial?: boolean; guidance?: Pick<Guidance, "action" | "goal" | "route" | "scope" | "premise" | "premiseKind" | "premiseBasis">;
+  acceptance?: { requirement: string; signal: "unset-answer-equal" } };
 type Guidance = { action: "continue" | "ask-route" | "narrow" | "redirect" | "review-stall" | "verify-gap" | "rethink-stall" | "ask-human"; goal: string; route?: string; scope?: string; routeBoundary?: string; needQuote?: string; premise?: string; premiseKind?: PremiseKind; premiseBasis?: Citation; premiseOutcome?: PremiseOutcome; cycle?: string; sessionId: string };
 type PrerequisiteEvidence = { prerequisite: Citation; absence: Citation };
 type WaitProof = { anchor?: string; requirement: Citation; prerequisite: Citation; absence?: Citation; unavailable: Citation;
@@ -372,8 +373,22 @@ function waitingOn(branch: ReturnType<ExtensionContext["sessionManager"]["getBra
   return read.kind === "valid" ? read.waiting : undefined;
 }
 
+// Ingest only the namespaced v1 field of a finalized result. The tool is the
+// producer; no supervisor-provided values, generic stdout, or assistant text.
+function checkOutput(details: unknown): { requirement: Citation; equal: boolean } | undefined {
+  const r = isRecord(details) && details.ltdAcceptance;
+  if (!isRecord(r) || r.version !== 1 || r.answer !== "unset" || !isRecord(r.requirement)) return;
+  const { id, quote } = r.requirement;
+  if (typeof id !== "string" || id.length > 64 || typeof quote !== "string" || !quote.length || quote.length > 3600) return;
+  const value = (s: unknown): s is string => typeof s === "string" && s.length <= 256
+    && !!s.trim() && !/[\u0000-\u001f\u007f]/.test(s);
+  return { requirement: { id, quote }, equal: value(r.actual) && value(r.expected) && r.actual === r.expected };
+}
+
 function snapshot(ctx: ExtensionContext, budgetChars: number) {
   const rows: Row[] = [];
+  const checkOutputs = new Map<string, NonNullable<ReturnType<typeof checkOutput>>>();
+  const users = new Map<string, Row>();
   const delivered = new Map<string, Guidance>();
   const sessionId = ctx.sessionManager.getSessionId();
   const cycle = savedState(ctx, sessionId)?.id;
@@ -419,8 +434,14 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     if (e.type !== "message") continue;
     const m = e.message;
     if (m.role === "toolResult") {
-      // Do not send tool arguments, file contents, credentials or raw shell output to a second model.
-      rows.push({ id: e.id, role: "tool", text: `${m.toolName}: ${m.isError ? "error" : "returned"} (output omitted)` });
+      // Keep raw content, arguments and details out of the supervisor snapshot.
+      const output = m.isError === false ? checkOutput(m.details) : undefined;
+      const source = output && users.get(output.requirement.id);
+      const bound = output && source && !source.partial
+        && completionRequirements(source.text).filter(p => p.quote === output.requirement.quote).length === 1 ? output : undefined;
+      if (bound) checkOutputs.set(e.id, bound);
+      rows.push({ id: e.id, role: "tool", text: m.isError ? "error (output omitted)" : "returned (output omitted)",
+        acceptance: bound?.equal ? { requirement: bound.requirement.id, signal: "unset-answer-equal" } : undefined });
       continue;
     }
     if (m.role !== "user" && m.role !== "assistant") continue;
@@ -444,7 +465,11 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
         }
       }
     }
-    if (raw.trim() || m.role === "user") rows.push({ id: e.id, role: m.role, text: clean.slice(0, 3600) || "[附件未发送]", partial: partial || undefined });
+    if (raw.trim() || m.role === "user") {
+      const row = { id: e.id, role: m.role, text: clean.slice(0, 3600) || "[附件未发送]", partial: partial || undefined };
+      rows.push(row);
+      if (m.role === "user" && clean === raw) users.set(e.id, row);
+    }
   }
   const indexed = new Map(rows.map(r => [r.id, r]));
   for (const [id, g] of delivered) {
@@ -532,7 +557,7 @@ function snapshot(ctx: ExtensionContext, budgetChars: number) {
     coverExcluded: [...excludedFromCover].filter(id => selected.has(id)),
     rows: rows.flatMap(r => selected.get(r.id) ?? []),
   };
-  return { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows: rows, branchPartialGoals, scope, summaryAt, excludedFromCover,
+  return { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows: rows, branchPartialGoals, scope, summaryAt, excludedFromCover, checkOutputs,
     scopedGoalIds: new Set(scopedGoals?.map(r => r.id)) };
 }
 
@@ -1470,46 +1495,6 @@ function decisionWindow(rows: Row[], summaryAt: number, visible: (id: unknown, r
   };
 }
 
-// A narrow citation must report an outcome, not just describe the input or
-// run setup. This establishes the kind of clause, not semantic entailment.
-function automaticResultClause(quote: string) {
-  const body = withoutSeparator(quote);
-  return !/^(?:with|without|from|on|in|using|given|after|before|by|for|under)\b|\b(?:not|never)\b|n['’]t\b/i.test(body)
-    && (/^.+?\s+(?:returned|chose|selected|matched|classified|identified|determined|assigned|routed|extracted|produced|resolved)\s+\S/i.test(body)
-      || /(?:返回|选中|选出|匹配到|识别出|判定为|归类为|提取出|输出了?)\s*[^\s，。；！？]/.test(body));
-}
-
-// The judge decides whether this actual result satisfies this requirement.
-// Bind that finding to the admitted requirement and the exact result clause
-// of the whole post-delivery observation, not just a subject on the check.
-function automaticObservation(window: NonNullable<ReturnType<ReturnType<typeof decisionWindow>>>,
-  applicability: Record<string, unknown>, ref: unknown, anchor: string, object: string | undefined,
-  requirement: ProofCitation, delivery: ProofCitation, before: (a: string, b: string) => boolean): { observation?: ProofCitation } | undefined {
-  if (applicability.kind === "ordinary") return ref === undefined ? {} : undefined;
-  if (applicability.kind !== "automatic-verified" || applicability.subject !== anchor || !isRecord(ref)
-    || !sameCitation(ref.requirement, requirement) || !window.cite(ref.requirement, "user")
-    || typeof ref.result !== "string" || ref.input !== "answer-unset" || ref.outcome !== "expected-result") return;
-  const observation = window.cite(ref, "assistant");
-  if (!observation || !(observation.id === delivery.id ? delivery.end <= observation.start : before(delivery.id, observation.id))) return;
-  const parts = proofSpans(observation.quote, true);
-  const last = parts.at(-1);
-  const comparison = last && /^(?:.+?\s+)?returned\s+[^,;.!?\r\n]+\s+and matched the destination (?:the rules say it should return|it should return according to the rules)[.!]?$/i.test(last.quote)
-    && !/\b(?:not|never|no)\b|n['’]t\b/i.test(last.quote) ? last : undefined;
-  if (ref.result !== observation.quote && (parts.filter(p => p.quote === ref.result).length !== 1
-    || !automaticResultClause(ref.result) || (comparison && ref.result !== comparison.quote))) return;
-
-  // In this past-return comparison, the modal describes the expected
-  // destination. Keep every other prediction or contradiction check intact.
-  const normalizeExpectedTail = (quote: string) => comparison
-    ? quote.replace(/\bshould return(?=(?: according to the rules)?[.!]?$)/i, "returns") : quote;
-  if (!observed(normalizeExpectedTail(ref.result)) || !observed(normalizeExpectedTail(observation.quote))
-    || !actualStopFact(observation.quote) || parts.some(({ quote }) => {
-      const supplied = prefilledResult(quote);
-      return simulatedFact.test(quote) || /^we only simulated the run$/i.test(withoutSeparator(quote))
-        || (supplied !== undefined && (supplied === object || `automatic ${supplied}` === object));
-    })) return;
-  return { observation };
-}
 
 const enclosingStopAssertion = (assertions: StopAssertion[], c: ProofSpan) => assertions.find(p => p.start <= c.start && p.end >= c.end);
 // The modal in a statement of necessity is not a prediction. Other future,
@@ -2226,6 +2211,7 @@ const sampleQualityFinding = String.raw`samples? (?:was|were|is|are) (?:not repr
 const sampleQualityPredicate = String.raw`(?:(?:['’]s)? ${sampleQualityFinding}| used ${sampleQuality} samples?)`;
 const plainSamplingFinding = new RegExp(`^(.+?)${sampleQualityPredicate}(?: on the current run)?$`, "i");
 const causalSamplingFailure = new RegExp(String.raw`^(.+?) failed because its ${sampleQualityFinding}(?: on the current run)?$`, "i");
+const unnamedSamplingFinding = new RegExp(`^${sampleQualityFinding}$`, "i");
 
 function samplingFindingRange(finding: ReportSpan, artifact: string, siblings: string[]): SourceRange | undefined {
   if (!observed(finding.quote)) return;
@@ -2930,7 +2916,7 @@ function operativeStop({ action, v, goal, lastUser, latest, coverageKnown, branc
 }
 
 function decision(raw: string, { view, waiting, cycle, sessionId, delivered, humanReplies, branchRows, branchPartialGoals,
-  scope, scopedGoalIds, summaryAt, excludedFromCover }: ReturnType<typeof snapshot>): Decision {
+  scope, scopedGoalIds, summaryAt, excludedFromCover, checkOutputs }: ReturnType<typeof snapshot>): Decision {
   const json = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
   const v: unknown = JSON.parse(json);
   if (!isRecord(v) || hasRepeatedKey(json)) throw Error("invalid supervisor action");
@@ -3455,7 +3441,10 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     !!currentWindow && !branchRows.slice(branchIndex.get(after.id)!).some(r =>
       r.role === "assistant" && currentWindow.contains(r.id, "assistant")
       && ordinaryResultConflict(object, r.text, r.id === after.id ? after.end : 0));
-  const ordinary = ({ source, object, delivery }: StopObligation) => !!currentWindow && Array.isArray(v.ordinary)
+  const outputKey = ({ id, quote }: Citation) => JSON.stringify([id, quote]);
+  const outputsByRequirement = new Map([...checkOutputs].map(([id, output]) => [outputKey(output.requirement), { id, equal: output.equal }]));
+  const latestOutput = (requirement: Citation) => outputsByRequirement.get(outputKey(requirement));
+  const ordinary = ({ source, object, delivery }: StopObligation) => !!currentWindow && !latestOutput(source) && Array.isArray(v.ordinary)
     && v.ordinary.some(ref => sameCitation(ref, source) && currentWindow.cite(ref, "user"))
     && resultClear(object, delivery ?? source);
   const settled = scoped ? scope.settled : new Set<string>();
@@ -3484,7 +3473,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     const covered = new Set<string>();
     const used: ProofCitation[] = [];
     const proofs: {
-      requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; observation?: ProofCitation; anchor: string;
+      requirement: ProofCitation; delivery: ProofCitation; validation: ProofCitation; outputId?: string; anchor: string;
       object?: string; artifact?: string; contextual: boolean; counted: boolean; representative: boolean; freshRun: boolean;
       owned: ProofCitation[];
     }[] = [];
@@ -3530,16 +3519,27 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if (!isRecord(applicability) || !sameCitation(applicability.basis, requirement)
         || !currentWindow.contains(requirement.id, "user") || !currentWindow.contains(delivery.id, "assistant")
         || !currentWindow.contains(validation.id, "assistant")) return verify;
-      const automatic = automaticObservation(currentWindow, applicability, check.observation, anchor, object, requirement, delivery, before);
-      if (!automatic) return verify;
-      const { observation } = automatic;
-      // A genuine fresh run can settle an earlier manual trial, but a full
-      // cover cannot waive a same-result admission after the cited proof.
-      if (!resultClear(object, observation ?? delivery)) return verify;
-      // Temporal scope is the only extra constraint for prior checks; the
-      // actual observation contract above is identical for both check types.
-      if (scoped && settled.has(requirement.id) && (!before(validation.id, scope.goal)
-        || (observation && !before(observation.id, scope.goal)))) return verify;
+      const candidate = latestOutput(requirement);
+      let outputId: string | undefined;
+      if (applicability.kind === "ordinary") {
+        if (check.observation !== undefined || candidate || !resultClear(object, delivery)) return verify;
+      } else {
+        const ref = check.observation;
+        if (applicability.kind !== "automatic-verified" || applicability.subject !== anchor || !isRecord(ref)
+          || Object.keys(ref).length !== 2 || !sameCitation(ref.requirement, requirement) || !currentWindow.cite(ref.requirement, "user")
+          || !candidate?.equal || ref.id !== candidate.id) return verify;
+        const { id } = candidate;
+        const shown = row(id, "tool");
+        if (!shown?.acceptance || shown.partial || branchIndex.get(id)! < summaryAt
+          || !before(delivery.id, id) || !before(id, validation.id)) return verify;
+        // Only a correction naming this exact output invalidates the run.
+        // Manual trials of the same capability need not be this run.
+        const corrections = new Set([`Correction: acceptance output ${id} is invalid`, `更正：验收输出 ${id} 无效`]);
+        if (branchRows.slice(branchIndex.get(id)! + 1).some(r => (r.role === "user" || r.role === "assistant")
+          && decisionProse(r.text).findings("contradiction").some(p => corrections.has(withoutSeparator(p.quote))))) return verify;
+        outputId = id;
+      }
+      if (scoped && settled.has(requirement.id) && !before(validation.id, scope.goal)) return verify;
       // A comma-delimited citation cannot hide a correction or qualifier to
       // the delivered object's identity in the rest of the same assertion.
       if (object && !sameExtent(delivered, delivery)) return verify;
@@ -3551,7 +3551,7 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       if ((artifact || (binding.object && reportedDelivery?.object === binding.object && !reportedDelivery.label))
         && sameExtent(delivered, delivery)) owned.push(delivery);
       if (sample || (bound && bound.whole && !contextual && sameExtent(assertion, validation))) owned.push(validation);
-      proofs.push({ requirement, delivery, validation, observation, anchor, object: binding.object, artifact, contextual,
+      proofs.push({ requirement, delivery, validation, outputId, anchor, object: binding.object, artifact, contextual,
         counted: requested.length > 0, representative, freshRun: sample?.freshRun === true, owned });
       covered.add(key(requirement)); used.push(delivery, validation);
     }
@@ -3578,12 +3578,19 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
     // Ground every pair first so sibling ownership never depends on the
     // judge's check order. Each pair still has to survive its own conflicts.
     const claims = proofs.flatMap(p => p.owned);
-    for (const { validation, anchor, object, artifact, contextual, counted, representative, freshRun } of proofs) {
-      const contrary = contraryToCompletion(representative);
-      for (const r of branchRows.slice(branchIndex.get(validation.id)!)) {
+    for (const { validation, anchor, object, artifact, contextual, counted, representative, freshRun, outputId } of proofs) {
+      // The finalized output proves the generated result, not that the
+      // samples were representative. Keep the original report's consistency
+      // checks, but don't treat later result failures as failures of this run.
+      if (outputId && !counted) continue;
+      const reports = branchRows.slice(branchIndex.get(validation.id)!);
+      for (const r of reports) {
         if (r.role !== "assistant") continue;
-        if (r.partial) return verify;
         const sameRow = r.id === validation.id;
+        const qualityOnly = !!outputId && !sameRow;
+        if (qualityOnly && !representative) continue;
+        if (r.partial) return verify;
+        const contrary = qualityOnly ? (quote: string) => nonrepresentative.test(quote) : contraryToCompletion(representative);
         const structure: ReportStructure | undefined = sameRow && freshRun ? { actualLabels: [], nonActual: [] } : undefined;
         const findings = actualSpans(r.text, "contradiction", structure).filter(span => {
           const { quote, start, peer } = span;
@@ -3591,6 +3598,15 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
           const { subjects, exclusive } = contradictionScope(span, siblings, anchor, contrary);
           const namesObject = !!object && subjects.has(object);
           if (exclusive && object && !namesObject) return false;
+          if (qualityOnly) {
+            // Bind the whole quality finding, not a keyword in a report
+            // about another trial. Reuse the sampling recheck's predicates.
+            const statement = correctionBody(quote);
+            const finding = causalSamplingFailure.exec(statement) ?? plainSamplingFinding.exec(statement);
+            return (exclusive && namesObject) || (!!finding && objectText(finding[1]) === artifact)
+              || unnamedSamplingFinding.test(objectText(statement))
+              || failureSubjects(statement, ["样例", "样本"]).length > 0;
+          }
           const context = peer?.quote ?? quote;
           const relevant = namesObject || related(anchor, context) || related(artifact, context)
             || (!!peer && related(object, objectText(context)))
@@ -3604,8 +3620,8 @@ function decision(raw: string, { view, waiting, cycle, sessionId, delivered, hum
       }
     }
     if (action !== "completed") return;
-    const links = proofs.map(({ requirement, delivery, validation, observation }) =>
-      `[${requirement.id} → ${delivery.id} / ${validation.id}]${observation ? ` 实测：[${observation.id}]` : ""}`);
+    const links = proofs.map(({ requirement, delivery, validation, outputId }) =>
+      `[${requirement.id} → ${delivery.id} / ${validation.id}]${outputId ? ` 实测：[${outputId}]` : ""}`);
     return { status: "completed", text: "已完成。需求、交付及验收记录：" + links.join(" ") };
   };
   if (action === "completed") return validateCompletion() ?? verify;
